@@ -55,12 +55,15 @@ public final class NotifyService extends NotificationListenerService {
                 : ledger.merchantAccount(merchant, rule.direction());
         var bill = new Bill(pkg, "", cents, rule.direction(), merchant, rule.payment(), "",
                 Instant.ofEpochMilli(posted_at).atZone(ZoneId.systemDefault()).format(TIME), false);
-        long id = ledger.addFromNotify(bill, account, rule.category());
-        if (id < 0) return;
+        Ledger.Notify result = ledger.addFromNotify(bill, account, rule.category());
+        if (result.id() <= 0) return;
         BillService.changed(this);
-        Ledger.Entry entry = ledger.entry(id);
+        // 同一笔支付的其他应用通知只做合并，不再重复提示。
+        if (!result.created() && !result.promoted()) return;
+        Ledger.Entry entry = ledger.entry(result.id());
         boolean posted = entry != null && entry.state() == Ledger.POSTED;
-        BillService.status(this, posted ? BillService.signed(cents, rule.direction()) : "待确认", id, posted);
+        BillService.status(this, posted ? BillService.signed(cents, rule.direction()) : "待确认",
+                result.id(), posted);
     }
 
     @Override public void onDestroy() {

@@ -296,29 +296,49 @@ final class Ledger extends SQLiteOpenHelper {
         getWritableDatabase().delete("notify_rules", "id=?", new String[]{String.valueOf(id)});
     }
 
+    /** created 为新建账单，promoted 为合并时补齐信息后由草稿转为入账。 */
+    record Notify(long id, boolean created, boolean promoted) {}
+
     /**
-     * 通知账单入口。同一笔自动扣款常同时收到应用与支付应用两条通知，
-     * 三分钟内金额与方向一致的视为同一笔；后到的付款方式补进已有账单。
+     * 通知账单入口。一笔自动扣款可能连收应用、支付应用、短信、银行 App、云闪付等多条通知，
+     * 五分钟内金额与方向一致的按同一笔记账：不重复入账，只把更具体的信息补进已有账单。
      */
-    long addFromNotify(Bill bill, long account, String category) {
+    Notify addFromNotify(Bill bill, long account, String category) {
         SQLiteDatabase db = getWritableDatabase();
         synchronized (this) {
             db.beginTransaction();
             try {
-                long recent = recentSameAmount(db, bill.cents(), bill.direction(), 3 * 60_000L);
+                long recent = recentSameAmount(db, bill.cents(), bill.direction(), 5 * 60_000L);
                 if (recent != 0) {
                     Entry existing = entry(recent);
-                    if (existing != null && existing.state() != REMOVED && existing.payment().isBlank()
-                            && !bill.payment().isBlank()) {
+                    boolean promoted = false;
+                    if (existing != null && existing.state() != REMOVED) {
                         var patch = new ContentValues();
-                        patch.put("payment", bill.payment());
-                        patch.put("tail", bill.lastFour());
-                        long match = matchingAccount(db, bill.payment());
-                        if (existing.account() == 0 && match != 0) patch.put("account", match);
-                        db.update("entries", patch, "id=? AND state<>2", new String[]{String.valueOf(recent)});
+                        if (existing.payment().isBlank() && !bill.payment().isBlank()) {
+                            patch.put("payment", bill.payment());
+                            patch.put("tail", bill.lastFour());
+                        }
+                        long owner = account != 0 ? account : matchingAccount(db, bill.payment());
+                        if (existing.account() == 0 && owner != 0) patch.put("account", owner);
+                        String fallback = Categories.fallback(bill.direction());
+                        if (existing.category().equals(fallback) && !category.equals(fallback)) {
+                            patch.put("category", category);
+                            if (!bill.merchant().isBlank() && !bill.merchant().equals(existing.merchant())) {
+                                patch.put("merchant", bill.merchant());
+                            }
+                        }
+                        // 只在这次合并补齐了账户时才入账，用户特意留着的草稿不擅自处理。
+                        if (existing.state() == DRAFT && patch.containsKey("account")) {
+                            patch.put("state", POSTED);
+                            promoted = true;
+                        }
+                        if (!patch.isEmpty()) {
+                            patch.put("revision", existing.revision() + 1);
+                            db.update("entries", patch, "id=? AND state<>2", new String[]{String.valueOf(recent)});
+                        }
                     }
                     db.setTransactionSuccessful();
-                    return recent;
+                    return new Notify(recent, false, promoted);
                 }
                 long id = add(bill, account != 0, category);
                 if (id > 0 && account != 0) {
@@ -327,7 +347,7 @@ final class Ledger extends SQLiteOpenHelper {
                     db.update("entries", values, "id=?", new String[]{String.valueOf(id)});
                 }
                 db.setTransactionSuccessful();
-                return id;
+                return new Notify(id, true, false);
             } finally {
                 db.endTransaction();
             }

@@ -7,8 +7,8 @@ android {
         applicationId 'com.gakiji.aiaccount'
         minSdk 36
         targetSdk 36
-        versionCode 36
-        versionName '0.2.20'
+        versionCode 37
+        versionName '0.2.21'
     }
     testOptions.unitTests {
         includeAndroidResources = true
