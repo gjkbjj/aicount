@@ -303,7 +303,7 @@ public final class BillService extends AccessibilityService {
         return super.onUnbind(intent);
     }
 
-    private static void status(Context context, String title, long id, boolean canUndo) {
+    static void status(Context context, String title, long id, boolean canUndo) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return;
         var manager = context.getSystemService(NotificationManager.class);

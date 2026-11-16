@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec;
 final class Backup {
     private static final byte[] MAGIC = {'A', 'I', 'A', 1};
     private static final int LIMIT = 16 * 1024 * 1024;
-    private static final String[] TABLES = {"accounts", "entries", "rules"};
+    private static final String[] TABLES = {"accounts", "entries", "rules", "notify_rules", "account_rules"};
 
     static void write(Context context, Uri uri, char[] password) throws Exception {
         byte[] data = snapshot(Ledger.get(context).getWritableDatabase()).toString().getBytes(StandardCharsets.UTF_8);
@@ -54,7 +54,7 @@ final class Backup {
         byte[] data = crypt(Cipher.DECRYPT_MODE, password, header, Arrays.copyOfRange(file, 32, file.length));
         var contents = new JSONObject(new String(data, StandardCharsets.UTF_8));
         int version = contents.getInt("version");
-        if (version != 1 && version != 2 && version != 3) throw new IOException("Unsupported backup version");
+        if (version < 1 || version > 4) throw new IOException("Unsupported backup version");
 
         Ledger ledger = Ledger.get(context);
         synchronized (ledger) {
@@ -64,7 +64,11 @@ final class Backup {
             db.beginTransaction();
             try {
                 for (int i = TABLES.length - 1; i >= 0; i--) db.delete(TABLES[i], null, null);
-                for (String table : TABLES) restoreTable(db, table, contents.getJSONArray(table), version);
+                for (String table : TABLES) {
+                    // 4 版之前的备份没有通知规则表，按空表处理。
+                    JSONArray rows = contents.optJSONArray(table);
+                    if (rows != null) restoreTable(db, table, rows, version);
+                }
                 try (Cursor invalid = db.rawQuery("""
                         SELECT 1 FROM entries r LEFT JOIN entries p ON p.fingerprint=r.refund_of
                         WHERE r.state=1 AND r.refund_of IS NOT NULL
@@ -81,11 +85,12 @@ final class Backup {
             }
         }
         context.getSystemService(NotificationManager.class).cancel(BillService.CHANNEL, 1);
+        ledger.ensureBuiltinNotifyRules();
         BillService.changed(context);
     }
 
     private static JSONObject snapshot(SQLiteDatabase db) throws Exception {
-        var data = new JSONObject().put("version", 3);
+        var data = new JSONObject().put("version", 4);
         db.beginTransactionNonExclusive();
         try {
             for (String table : TABLES) {
@@ -128,7 +133,8 @@ final class Backup {
             for (String column : columns) {
                 Object value = row.get(column);
                 boolean numeric = switch (column) {
-                    case "id", "opening", "cents", "direction", "created", "state", "account", "revision" -> true;
+                    case "id", "opening", "cents", "direction", "created", "state", "account", "revision",
+                            "enabled" -> true;
                     default -> false;
                 };
                 if (value == JSONObject.NULL && (column.equals("account") || column.equals("fingerprint") || column.equals("refund_of"))) {

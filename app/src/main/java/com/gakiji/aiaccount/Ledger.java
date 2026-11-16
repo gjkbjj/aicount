@@ -23,7 +23,7 @@ final class Ledger extends SQLiteOpenHelper {
     private final Context context;
 
     private Ledger(Context context) {
-        super(context, "ledger.db", null, 4);
+        super(context, "ledger.db", null, 5);
         this.context = context;
     }
 
@@ -45,12 +45,30 @@ final class Ledger extends SQLiteOpenHelper {
                 """);
         db.execSQL("CREATE TABLE rules (merchant TEXT NOT NULL, direction INTEGER NOT NULL,"
                 + " category TEXT NOT NULL, PRIMARY KEY(merchant,direction))");
+        createNotifyTables(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE entries ADD COLUMN refund_of TEXT");
         if (oldVersion < 3) backfillAccounts(db);
         if (oldVersion < 4) postCompleteDrafts(db);
+        if (oldVersion < 5) createNotifyTables(db);
+    }
+
+    private void createNotifyTables(SQLiteDatabase db) {
+        db.execSQL("""
+                CREATE TABLE IF NOT EXISTS notify_rules (id INTEGER PRIMARY KEY,
+                pkg TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1, direction INTEGER NOT NULL DEFAULT -1,
+                category TEXT NOT NULL DEFAULT 'other_expense', merchant TEXT NOT NULL DEFAULT '',
+                keywords TEXT NOT NULL DEFAULT '', amount TEXT NOT NULL DEFAULT '',
+                payment TEXT NOT NULL DEFAULT '', account INTEGER REFERENCES accounts(id))
+                """);
+        db.execSQL("""
+                CREATE TABLE IF NOT EXISTS account_rules (merchant TEXT NOT NULL,
+                direction INTEGER NOT NULL, account INTEGER NOT NULL, PRIMARY KEY(merchant, direction))
+                """);
+        for (NotifyRule rule : NotifyRules.builtin()) insertNotifyRule(db, rule, true);
     }
 
     /** 支付宝账单详情不再要求交易单号，升级时把当前设置下本来会直接入账的草稿入账。 */
@@ -103,6 +121,11 @@ final class Ledger extends SQLiteOpenHelper {
             "account", "revision", "refund_of"};
 
     long add(Bill bill, boolean post) {
+        return add(bill, post, "");
+    }
+
+    /** category 非空时优先于按商家学到的分类，通知规则用自己的分类。 */
+    long add(Bill bill, boolean post, String category) {
         ContentValues values = new ContentValues();
         if (!bill.source().isEmpty()) values.put("fingerprint", bill.fingerprint());
         values.put("source", bill.source());
@@ -118,12 +141,19 @@ final class Ledger extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            try (Cursor rows = db.query("rules", new String[]{"category"}, "merchant=? AND direction=?",
-                    new String[]{bill.merchant(), String.valueOf(bill.direction())}, null, null, null)) {
-                if (rows.moveToFirst()) values.put("category", rows.getString(0));
+            if (!category.isEmpty()) {
+                values.put("category", category);
+            } else {
+                try (Cursor rows = db.query("rules", new String[]{"category"}, "merchant=? AND direction=?",
+                        new String[]{bill.merchant(), String.valueOf(bill.direction())}, null, null, null)) {
+                    if (rows.moveToFirst()) values.put("category", rows.getString(0));
+                }
             }
             if (!bill.payment().isEmpty()) {
                 long match = matchingAccount(db, bill.payment());
+                if (match != 0) values.put("account", match);
+            } else {
+                long match = merchantAccount(db, bill.merchant(), bill.direction());
                 if (match != 0) values.put("account", match);
             }
             if (bill.refund() && post && !canPostRefund(db, bill.originalFingerprint(), bill.cents(), 0)) {
@@ -183,6 +213,135 @@ final class Ledger extends SQLiteOpenHelper {
             }
         }
         return match;
+    }
+
+    private long merchantAccount(SQLiteDatabase db, String merchant, int direction) {
+        if (merchant.isBlank()) return 0;
+        try (Cursor rows = db.query("account_rules", new String[]{"account"}, "merchant=? AND direction=?",
+                new String[]{merchant, String.valueOf(direction)}, null, null, null)) {
+            return rows.moveToFirst() ? rows.getLong(0) : 0;
+        }
+    }
+
+    long merchantAccount(String merchant, int direction) {
+        return merchantAccount(getReadableDatabase(), merchant, direction);
+    }
+
+    /** 用户勾选「记住」后，按商家记住这笔归属于哪个账户。 */
+    void rememberAccount(String merchant, int direction, long account) {
+        if (merchant.isBlank() || account <= 0) return;
+        var values = new ContentValues();
+        values.put("merchant", merchant);
+        values.put("direction", direction);
+        values.put("account", account);
+        getWritableDatabase().insertWithOnConflict("account_rules", null, values,
+                SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    List<NotifyRule> notifyRules() {
+        var result = new ArrayList<NotifyRule>();
+        try (Cursor c = getReadableDatabase().query("notify_rules",
+                new String[]{"id", "pkg", "name", "enabled", "direction", "category", "merchant",
+                        "keywords", "amount", "payment", "account"},
+                null, null, null, null, "enabled DESC, id")) {
+            while (c.moveToNext()) {
+                result.add(new NotifyRule(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3) == 1,
+                        c.getInt(4), c.getString(5), c.getString(6), c.getString(7), c.getString(8),
+                        c.getString(9), c.isNull(10) ? 0 : c.getLong(10), ""));
+            }
+        }
+        return result;
+    }
+
+    void saveNotifyRule(NotifyRule rule) {
+        insertNotifyRule(getWritableDatabase(), rule, false);
+    }
+
+    /** 旧备份里没有通知规则表，恢复后补回内置规则（默认不启用）。 */
+    void ensureBuiltinNotifyRules() {
+        var db = getWritableDatabase();
+        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM notify_rules", null)) {
+            if (c.moveToFirst() && c.getLong(0) > 0) return;
+        }
+        for (NotifyRule rule : NotifyRules.builtin()) insertNotifyRule(db, rule, true);
+    }
+
+    private void insertNotifyRule(SQLiteDatabase db, NotifyRule rule, boolean keepExisting) {
+        var values = new ContentValues();
+        values.put("pkg", rule.pkg());
+        values.put("name", rule.name());
+        values.put("enabled", rule.enabled() ? 1 : 0);
+        values.put("direction", rule.direction());
+        values.put("category", rule.category());
+        values.put("merchant", rule.merchant());
+        values.put("keywords", rule.keywords());
+        values.put("amount", rule.amount());
+        values.put("payment", rule.payment());
+        if (rule.account() == 0) values.putNull("account"); else values.put("account", rule.account());
+        if (keepExisting) {
+            db.insertWithOnConflict("notify_rules", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+        } else {
+            db.execSQL("DELETE FROM notify_rules WHERE pkg=?", new Object[]{rule.pkg()});
+            db.insertWithOnConflict("notify_rules", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    void setNotifyRuleEnabled(long id, boolean enabled) {
+        var values = new ContentValues();
+        values.put("enabled", enabled ? 1 : 0);
+        getWritableDatabase().update("notify_rules", values, "id=?", new String[]{String.valueOf(id)});
+    }
+
+    void deleteNotifyRule(long id) {
+        getWritableDatabase().delete("notify_rules", "id=?", new String[]{String.valueOf(id)});
+    }
+
+    /**
+     * 通知账单入口。同一笔自动扣款常同时收到应用与支付应用两条通知，
+     * 三分钟内金额与方向一致的视为同一笔；后到的付款方式补进已有账单。
+     */
+    long addFromNotify(Bill bill, long account, String category) {
+        SQLiteDatabase db = getWritableDatabase();
+        synchronized (this) {
+            db.beginTransaction();
+            try {
+                long recent = recentSameAmount(db, bill.cents(), bill.direction(), 3 * 60_000L);
+                if (recent != 0) {
+                    Entry existing = entry(recent);
+                    if (existing != null && existing.state() != REMOVED && existing.payment().isBlank()
+                            && !bill.payment().isBlank()) {
+                        var patch = new ContentValues();
+                        patch.put("payment", bill.payment());
+                        patch.put("tail", bill.lastFour());
+                        long match = matchingAccount(db, bill.payment());
+                        if (existing.account() == 0 && match != 0) patch.put("account", match);
+                        db.update("entries", patch, "id=? AND state<>2", new String[]{String.valueOf(recent)});
+                    }
+                    db.setTransactionSuccessful();
+                    return recent;
+                }
+                long id = add(bill, account != 0, category);
+                if (id > 0 && account != 0) {
+                    var values = new ContentValues();
+                    values.put("account", account);
+                    db.update("entries", values, "id=?", new String[]{String.valueOf(id)});
+                }
+                db.setTransactionSuccessful();
+                return id;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    private long recentSameAmount(SQLiteDatabase db, long cents, int direction, long window) {
+        try (Cursor c = db.query("entries", new String[]{"id"},
+                "state<>2 AND cents=? AND direction=? AND created>=?",
+                new String[]{String.valueOf(cents), String.valueOf(direction),
+                        String.valueOf(System.currentTimeMillis() - window)},
+                null, null, "id DESC", "1")) {
+            return c.moveToFirst() ? c.getLong(0) : 0;
+        }
     }
 
     private Entry read(Cursor c) {

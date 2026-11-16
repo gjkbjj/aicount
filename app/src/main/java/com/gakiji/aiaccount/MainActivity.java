@@ -75,7 +75,8 @@ public final class MainActivity extends Activity {
     private final Handler mcpTimer = new Handler(Looper.getMainLooper());
     private static final long MCP_DURATION = 15 * 60 * 1000L;
     private int page;
-    private final android.window.OnBackInvokedCallback backHome = () -> navigate(page == 7 ? 2 : 0);
+    private final android.window.OnBackInvokedCallback backHome =
+            () -> navigate(page == 7 ? 2 : page == 8 ? 3 : 0);
     private long selectedAccount;
     private boolean selectingDrafts;
     private final java.util.Set<Long> selectedDrafts = new java.util.LinkedHashSet<>();
@@ -187,12 +188,14 @@ public final class MainActivity extends Activity {
             case 5 -> "记一笔";
             case 6 -> "流水";
             case 7 -> details == null ? "账户流水" : details.name();
+            case 8 -> "通知规则";
             default -> "AI 记账";
         };
         LinearLayout header = horizontal();
         header.setPadding(dp(20), dp(12), dp(20), dp(8));
         if (page == 1 || page == 5 || page == 6) header.addView(iconAction(R.drawable.ui_back, "返回首页", () -> navigate(0)));
         if (page == 7) header.addView(iconAction(R.drawable.ui_back, "返回账户", () -> navigate(2)));
+        if (page == 8) header.addView(iconAction(R.drawable.ui_back, "返回设置", () -> navigate(3)));
         TextView heading = text(title, 26, INK, true);
         heading.setAccessibilityHeading(true);
         header.addView(heading, new LayoutParams(0, -2, 1));
@@ -213,6 +216,7 @@ public final class MainActivity extends Activity {
             case 5 -> manualEntry();
             case 6 -> history();
             case 7 -> accountDetails(details);
+            case 8 -> notifyRules();
             default -> dashboard();
         }
         if (page != 5) addNavigation();
@@ -236,7 +240,8 @@ public final class MainActivity extends Activity {
         int[] icons = {R.drawable.ui_home, R.drawable.ui_investment, R.drawable.ui_plus, R.drawable.ui_wallet, R.drawable.ui_settings};
         for (int i = 0; i < labels.length; i++) {
             int destination = destinations[i];
-            boolean current = page == destination || ((page == 1 || page == 6) && destination == 0) || (page == 7 && destination == 2);
+            boolean current = page == destination || ((page == 1 || page == 6) && destination == 0)
+                    || (page == 7 && destination == 2) || (page == 8 && destination == 3);
             LinearLayout item = column(0);
             item.setGravity(android.view.Gravity.CENTER);
             var glyph = icon(icons[i], destination == 5 ? NAVY : current ? Color.WHITE : 0xffc7cae2,
@@ -765,7 +770,7 @@ public final class MainActivity extends Activity {
             var row = horizontal();
             var check = new CheckBox(this);
             check.setMinWidth(dp(48));
-            String name = entry.merchant().isBlank() ? Bill.label(entry.source()) : entry.merchant();
+            String name = entry.merchant().isBlank() ? sourceLabel(entry.source()) : entry.merchant();
             check.setContentDescription("选择 " + name + " " + BillService.signed(entry.cents(), entry.direction()));
             check.setChecked(selectedDrafts.contains(entry.id()));
             check.setOnClickListener(view -> {
@@ -939,7 +944,7 @@ public final class MainActivity extends Activity {
         LinearLayout first = horizontal();
         first.addView(shortLabel(category, 15, INK, true));
         String tag = Categories.BALANCE_ONLY.equals(entry.category()) ? "不计入收支"
-                : Categories.RECONCILIATION.equals(entry.category()) ? "计入收支" : "#" + Bill.label(entry.source());
+                : Categories.RECONCILIATION.equals(entry.category()) ? "计入收支" : "#" + sourceLabel(entry.source());
         var tagText = shortLabel(tag, 11, ACCENT, false);
         tagText.setPadding(dp(6), 0, 0, 0);
         first.addView(tagText, new LayoutParams(0, -2, 1));
@@ -991,7 +996,7 @@ public final class MainActivity extends Activity {
         int direction = entry.direction();
         LinearLayout form = column(20);
         if (entry != null) {
-            addDetailLine(form, LedgerIcons.source(entry.source()), "来源 · " + Bill.label(entry.source()));
+            addDetailLine(form, LedgerIcons.source(entry.source()), "来源 · " + sourceLabel(entry.source()));
             int tender = LedgerIcons.payment(entry.bank() + " " + entry.payment(), entry.source());
             addDetailLine(form, tender == 0 ? R.drawable.ui_wallet : tender, "支付方式 · " + displayPayment(entry));
         }
@@ -1035,11 +1040,14 @@ public final class MainActivity extends Activity {
 
         CheckBox learnAccount = new CheckBox(this);
         if (!refund && !adjustment && !accounts.isEmpty()) {
-            learnAccount.setText("记住该支付方式，下次自动分配到此账户");
+            boolean unknownTender = entry.payment().isBlank();
+            learnAccount.setText(unknownTender ? "记住该商家，下次自动分配到此账户"
+                    : "记住该支付方式，下次自动分配到此账户");
             learnAccount.setEnabled(accountSelection.getSelectedItemPosition() > 0);
             form.addView(learnAccount);
-            form.addView(text("保存时把「" + (entry.payment().isBlank() ? "当前支付方式" : entry.payment())
-                    + "」加入所选账户的别名。", 12, MUTED, false));
+            form.addView(text(unknownTender
+                    ? "保存时把「" + (entry.merchant().isBlank() ? "该商家" : entry.merchant()) + "」记到所选账户，下次同一商家的扣款直接入账。"
+                    : "保存时把「" + entry.payment() + "」加入所选账户的别名。", 12, MUTED, false));
             accountSelection.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                     if (position == 0) learnAccount.setChecked(false);
@@ -1085,7 +1093,7 @@ public final class MainActivity extends Activity {
                     if (target.state() == Ledger.DRAFT) {
                         Cloud.enrich(this, target.id());
                     }
-                    if (learnAccount.isChecked()) learnAccountAlias(account, method);
+                    if (learnAccount.isChecked()) learnAccountAlias(account, method, target);
 
                     alert.dismiss();
                     render();
@@ -1099,9 +1107,16 @@ public final class MainActivity extends Activity {
         alert.show();
     }
 
-    /** 把账单上的支付方式写进账户别名，之后同一付款方式可自动分配。 */
-    private void learnAccountAlias(long account, String payment) {
-        if (account <= 0 || payment.isBlank()) return;
+    /**
+     * 记住这笔的账户归属：知道支付方式时写进账户别名；
+     * 自动扣款通知不知道扣款方式，按商家记住，之后同一商家的扣款直接入账。
+     */
+    private void learnAccountAlias(long account, String payment, Entry entry) {
+        if (account <= 0) return;
+        if (payment.isBlank()) {
+            store.rememberAccount(entry.merchant(), entry.direction(), account);
+            return;
+        }
         for (Account target : store.accounts()) {
             if (target.id() != account) continue;
             store.saveAccount(target.id(), target.name(), 0,
@@ -1290,6 +1305,31 @@ public final class MainActivity extends Activity {
         body.addView(text("开启后，打开尚未记录的微信或支付宝旧账单详情，有单号即可自动入账。关闭时，超出最近 5 分钟的旧账单通常进入待确认。", 13, MUTED, false));
         settingSwitch("live", "尝试显示 Android 16 实时更新", false);
         body.addView(button("系统无障碍设置", false, () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        body.addView(text("通知监听", 21, INK, true));
+        boolean notifyAccess = notifyServiceEnabled();
+        Switch notify = toggle("读取应用通知", preferences.getBoolean("notify", false) && notifyAccess);
+        notify.setOnClickListener(view -> {
+            if (!notify.isChecked()) {
+                preferences.edit().putBoolean("notify", false).apply();
+                return;
+            }
+            notify.setChecked(false);
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
+            }
+            new Builder(this).setTitle("启用通知监听")
+                    .setMessage("开启后，AI记账只读取你在规则里指定应用的通知，按规则提取金额、商家与扣款方式并写入本机账本，其他应用的通知不会保存。你可随时关闭。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("去授权", (dialog, which) -> {
+                        preferences.edit().putBoolean("notify", true).apply();
+                        openNotificationAccess();
+                    })
+                    .show();
+        });
+        body.addView(text(notifyAccess ? "系统通知使用权已开启" : "系统通知使用权未开启，自动扣款通知不会被读取",
+                14, MUTED, false));
+        body.addView(button("管理通知规则（" + store.notifyRules().size() + " 条）", false, () -> navigate(8)));
         body.addView(button("开启或管理记账通知", false, () -> {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -1375,6 +1415,170 @@ public final class MainActivity extends Activity {
         body.addView(button(updateChecking ? "正在检查更新" : "检查更新", false, () -> {
             if (!updateChecking) checkUpdates(true);
         }));
+    }
+
+    private void notifyRules() {
+        var rules = store.notifyRules();
+        body.addView(text("按应用监听通知", 21, INK, true));
+        body.addView(text("规则命中关键词后，按通知里的金额生成账单。没有记住扣款方式时先进入待确认，确认时勾选「记住」即可自动入账。",
+                14, MUTED, false));
+        if (!notifyServiceEnabled()) {
+            body.addView(text("通知使用权未开启，规则不会生效。", 14, MUTED, false));
+            body.addView(button("去开启通知使用权", false, this::openNotificationAccess));
+        }
+        body.addView(button("新建规则（粘贴 JSON）", true,
+                () -> editNotifyRule(null, NotifyRules.template("", ""))));
+        body.addView(button("从已安装应用选择", false, this::pickNotifyApp));
+        if (rules.isEmpty()) body.addView(text("暂无规则", 15, MUTED, false));
+        for (NotifyRule rule : rules) {
+            var card = panel();
+            var head = horizontal();
+            head.addView(text(rule.name().isBlank() ? rule.pkg() : rule.name(), 16, INK, true),
+                    new LayoutParams(0, -2, 1));
+            Switch on = new Switch(this);
+            on.setChecked(rule.enabled());
+            on.setContentDescription("启用 " + (rule.name().isBlank() ? rule.pkg() : rule.name()));
+            on.setOnCheckedChangeListener((view, checked) -> store.setNotifyRuleEnabled(rule.id(), checked));
+            head.addView(on);
+            card.addView(head);
+            card.addView(text(rule.pkg(), 12, MUTED, false));
+            card.addView(text(Categories.label(rule.category(), rule.direction())
+                    + " · " + (rule.direction() < 0 ? "支出" : "收入")
+                    + (rule.keywords().isBlank() ? "" : " · " + rule.keywords().replace("\n", "、")), 13, MUTED, false));
+            card.setFocusable(true);
+            card.setOnClickListener(view -> editNotifyRule(rule, namedAccount(rule).json()));
+            var params = new LayoutParams(-1, -2);
+            params.bottomMargin = dp(7);
+            body.addView(card, params);
+        }
+    }
+
+    private void pickNotifyApp() {
+        var intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        var apps = new java.util.LinkedHashMap<String, String>();
+        for (var info : getPackageManager().queryIntentActivities(intent, 0)) {
+            String pkg = info.activityInfo.packageName;
+            if (pkg.equals(getPackageName()) || apps.containsKey(pkg)) continue;
+            apps.put(pkg, info.loadLabel(getPackageManager()).toString());
+        }
+        var packages = new ArrayList<>(apps.keySet());
+        packages.sort(java.util.Comparator.comparing(p -> apps.getOrDefault(p, p)));
+        String[] items = packages.stream().map(pkg -> apps.getOrDefault(pkg, pkg) + "\n" + pkg)
+                .toArray(String[]::new);
+        new Builder(this).setTitle("选择应用").setItems(items, (dialog, which) -> {
+            String pkg = packages.get(which);
+            editNotifyRule(null, NotifyRules.template(pkg, apps.getOrDefault(pkg, "")));
+        }).setNegativeButton("取消", null).show();
+    }
+
+    private void editNotifyRule(NotifyRule rule, String initial) {
+        var form = column(20);
+        EditText json = new EditText(this);
+        json.setSingleLine(false);
+        json.setMinLines(12);
+        json.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        json.setTypeface(android.graphics.Typeface.MONOSPACE);
+        json.setHint("粘贴规则 JSON");
+        json.setText(initial);
+        form.addView(json, new LayoutParams(-1, -2));
+        form.addView(text("package 必填（包名）。direction 填 expense 或 income；category 填分类名（如 交通）；"
+                + "keywords 是必须全部出现的关键词数组；amount 可选，填金额正则（含一个捕获组）；"
+                + "account 可选，填账户名。粘贴数组可一次导入多条。", 13, MUTED, false));
+        if (rule != null && rule.account() != 0) {
+            form.addView(text("当前默认账户：" + accountName(rule.account()), 13, MUTED, false));
+        }
+        Builder dialog = new Builder(this)
+                .setTitle(rule == null ? "新建通知规则" : "编辑通知规则")
+                .setView(scroll(form))
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null);
+        if (rule != null) {
+            dialog.setNeutralButton("删除", (ignored, which) -> new Builder(this)
+                    .setMessage("移除这条规则？")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("移除", (alert, action) -> {
+                        store.deleteNotifyRule(rule.id());
+                        render();
+                    })
+                    .show());
+        }
+        AlertDialog alert = dialog.create();
+        alert.setOnShowListener(ignored -> alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var parsed = NotifyRules.parse(value(json));
+                for (NotifyRule entry : parsed) {
+                    // 改了包名等于换了一条规则，旧记录要一起清掉。
+                    if (rule != null && rule.id() != 0 && !rule.pkg().equals(entry.pkg())) {
+                        store.deleteNotifyRule(rule.id());
+                    }
+                    store.saveNotifyRule(withAccount(entry));
+                }
+                alert.dismiss();
+                render();
+                toast("已保存 " + parsed.size() + " 条规则");
+            } catch (IllegalArgumentException invalid) {
+                json.setError(invalid.getMessage());
+            }
+        }));
+        alert.show();
+    }
+
+    /** 编辑时把账户名一起写进 JSON，避免保存时把已设的默认账户丢掉。 */
+    private NotifyRule namedAccount(NotifyRule rule) {
+        return new NotifyRule(rule.id(), rule.pkg(), rule.name(), rule.enabled(), rule.direction(),
+                rule.category(), rule.merchant(), rule.keywords(), rule.amount(), rule.payment(),
+                rule.account(), rule.account() == 0 ? "" : accountName(rule.account()));
+    }
+
+    private NotifyRule withAccount(NotifyRule rule) {
+        if (rule.accountName().isBlank()) return rule;
+        long account = 0;
+        for (Account candidate : store.accounts()) {
+            if (candidate.name().equals(rule.accountName())) {
+                account = candidate.id();
+                break;
+            }
+        }
+        return new NotifyRule(0, rule.pkg(), rule.name(), rule.enabled(), rule.direction(), rule.category(),
+                rule.merchant(), rule.keywords(), rule.amount(), rule.payment(), account, rule.accountName());
+    }
+
+    private String accountName(long account) {
+        for (Account candidate : store.accounts()) {
+            if (candidate.id() == account) return candidate.name();
+        }
+        return "";
+    }
+
+    private boolean notifyServiceEnabled() {
+        String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        if (enabled == null) return false;
+        for (String value : enabled.split(":")) {
+            if (value.startsWith(getPackageName() + "/")) return true;
+        }
+        return false;
+    }
+
+    private void openNotificationAccess() {
+        try {
+            startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+        } catch (android.content.ActivityNotFoundException missing) {
+            startActivity(new Intent(Settings.ACTION_SETTINGS));
+        }
+    }
+
+    /** 通知账单的来源是包名，改成应用名显示。 */
+    private String sourceLabel(String source) {
+        if (source.isEmpty() || source.equals(Bill.WECHAT) || source.equals(Bill.ALIPAY)) {
+            return Bill.label(source);
+        }
+        try {
+            var info = getPackageManager().getApplicationInfo(source, 0);
+            CharSequence label = getPackageManager().getApplicationLabel(info);
+            return label == null ? source : label.toString();
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            return source;
+        }
     }
 
     private SharedPreferences updatePrefs() { return getSharedPreferences(UPDATE_STORE, MODE_PRIVATE); }
