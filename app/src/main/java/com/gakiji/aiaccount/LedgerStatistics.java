@@ -5,6 +5,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -16,19 +18,22 @@ final class LedgerStatistics {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("uuuu-M-d", Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT);
 
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("H:mm[:ss]", Locale.ROOT)
+            .withResolverStyle(ResolverStyle.STRICT);
+
     static final class Totals {
         long income, expense, refund, payments, receipts, refunds;
 
         void add(long cents, int direction, boolean returned) {
             if (returned) { refund += cents; refunds++; }
-            else if (direction < 0) { expense += cents; payments++; }
+            if (direction < 0) { expense += cents; payments++; }
             else { income += cents; receipts++; }
         }
 
         JSONObject json() throws JSONException {
             return new JSONObject().put("income_cents", income).put("gross_expense_cents", expense)
-                    .put("refund_cents", refund).put("net_expense_cents", expense - refund)
-                    .put("net_cashflow_cents", income - expense + refund)
+                    .put("refund_cents", refund).put("net_expense_cents", expense)
+                    .put("net_cashflow_cents", income - expense)
                     .put("expense_count", payments).put("income_count", receipts).put("refund_count", refunds);
         }
     }
@@ -43,12 +48,12 @@ final class LedgerStatistics {
                 if (date.isBefore(query.from()) || date.isAfter(query.to())) continue;
                 long cents = rows.getLong(0);
                 int direction = rows.getInt(1);
-                boolean refund = !rows.isNull(6);
+                boolean refund = Categories.REFUND.equals(rows.getString(5));
                 totals.add(cents, direction, refund);
                 String group = switch (query.group()) {
                     case "day" -> date.toString();
                     case "source" -> Bill.label(rows.getString(4));
-                    case "category" -> Categories.label(rows.getString(refund ? 7 : 5), refund ? -1 : direction);
+                    case "category" -> Categories.label(rows.getString(5), direction);
                     default -> "";
                 };
                 if (!group.isEmpty()) groups.computeIfAbsent(group, key -> new Totals()).add(cents, direction, refund);
@@ -63,10 +68,11 @@ final class LedgerStatistics {
 
     private static android.database.Cursor postedRows(Ledger ledger) {
         return ledger.getReadableDatabase().rawQuery("""
-                SELECT e.cents,e.direction,e.trade_time,e.created,e.source,e.category,e.refund_of,p.category,a.name
-                FROM entries e LEFT JOIN entries p ON p.fingerprint=e.refund_of
-                LEFT JOIN accounts a ON a.id=e.account WHERE e.state=1 AND e.category<>?
-                """, new String[]{Categories.BALANCE_ONLY});
+                SELECT e.cents,e.direction,e.trade_time,e.created,e.source,e.category,a.name
+                FROM entries e
+                LEFT JOIN accounts a ON a.id=e.account
+                WHERE e.state=1 AND e.category<>? AND e.category<>?
+                """, new String[]{Categories.BALANCE_ONLY, Categories.TRANSFER});
     }
 
     enum Period {
@@ -133,15 +139,14 @@ final class LedgerStatistics {
                 if (day.isBefore(start) || !day.isBefore(end)) continue;
                 long cents = rows.getLong(0);
                 int direction = rows.getInt(1);
-                boolean refund = !rows.isNull(6);
+                boolean refund = Categories.REFUND.equals(rows.getString(5));
                 totals.add(cents, direction, refund);
                 if (day.equals(selected)) selectedDay.add(cents, direction, refund);
-                if (refund) continue;
                 int slot = period.bucket(day);
                 (direction > 0 ? incomes : expenses)[slot] += cents;
                 String name = switch (group) {
                     case CATEGORY -> Categories.label(rows.getString(5), direction);
-                    case ACCOUNT -> rows.isNull(8) ? "未分配账户" : rows.getString(8);
+                    case ACCOUNT -> rows.isNull(6) ? "未分配账户" : rows.getString(6);
                 };
                 (direction > 0 ? incomeGroups : expenseGroups).merge(name, cents, Long::sum);
             }
@@ -160,5 +165,22 @@ final class LedgerStatistics {
             catch (DateTimeParseException invalid) { /* Use the saved observation timestamp. */ }
         }
         return Instant.ofEpochMilli(created).atZone(zone).toLocalDate();
+    }
+
+    static LocalDateTime ledgerTime(String value, long created, ZoneId zone) {
+        String normalized = value.replace('/', '-').replace('年', '-').replace('月', '-')
+                .replace('日', ' ').strip();
+        if (!normalized.isEmpty()) {
+            String[] fields = normalized.split("[\\sT]+", 2);
+            try {
+                LocalDate day = LocalDate.parse(fields[0], DATE);
+                if (fields.length == 2) {
+                    try { return day.atTime(LocalTime.parse(fields[1], TIME)); }
+                    catch (DateTimeParseException invalidTime) { /* Keep the known transaction day. */ }
+                }
+                return day.atStartOfDay();
+            } catch (DateTimeParseException invalidDate) { /* Fall back to recording time. */ }
+        }
+        return Instant.ofEpochMilli(created).atZone(zone).toLocalDateTime();
     }
 }

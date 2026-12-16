@@ -54,7 +54,7 @@ final class Backup {
         byte[] data = crypt(Cipher.DECRYPT_MODE, password, header, Arrays.copyOfRange(file, 32, file.length));
         var contents = new JSONObject(new String(data, StandardCharsets.UTF_8));
         int version = contents.getInt("version");
-        if (version < 1 || version > 4) throw new IOException("Unsupported backup version");
+        if (version < 1 || version > 7) throw new IOException("Unsupported backup version");
 
         Ledger ledger = Ledger.get(context);
         synchronized (ledger) {
@@ -69,16 +69,7 @@ final class Backup {
                     JSONArray rows = contents.optJSONArray(table);
                     if (rows != null) restoreTable(db, table, rows, version);
                 }
-                try (Cursor invalid = db.rawQuery("""
-                        SELECT 1 FROM entries r LEFT JOIN entries p ON p.fingerprint=r.refund_of
-                        WHERE r.state=1 AND r.refund_of IS NOT NULL
-                        GROUP BY r.refund_of
-                        HAVING MIN(r.direction)<>1 OR p.id IS NULL OR p.state<>1 OR p.direction<>-1
-                            OR p.refund_of IS NOT NULL OR SUM(r.cents)>p.cents
-                        LIMIT 1
-                        """, null)) {
-                    if (invalid.moveToFirst()) throw new IOException("Invalid refund linkage");
-                }
+                Ledger.detachRefunds(db);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -90,7 +81,7 @@ final class Backup {
     }
 
     private static JSONObject snapshot(SQLiteDatabase db) throws Exception {
-        var data = new JSONObject().put("version", 4);
+        var data = new JSONObject().put("version", 7);
         db.beginTransactionNonExclusive();
         try {
             for (String table : TABLES) {
@@ -100,6 +91,8 @@ final class Backup {
                     while (cursor.moveToNext()) {
                         var row = new JSONObject();
                         for (int i = 0; i < columns.length; i++) {
+                            // 待确认页面日志体积大且含界面原文，只留在本机。
+                            if (columns[i].equals("node_dump")) continue;
                             row.put(columns[i], switch (cursor.getType(i)) {
                                 case Cursor.FIELD_TYPE_NULL -> JSONObject.NULL;
                                 case Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(i);
@@ -129,36 +122,60 @@ final class Backup {
             JSONObject row = rows.getJSONObject(i);
             var values = new ContentValues();
             if (version == 1 && table.equals("entries")) row.put("refund_of", JSONObject.NULL);
-            if (row.length() != columns.length) throw new IOException("Invalid backup columns");
+            if (version < 5 && table.equals("accounts")) {
+                row.put("campus_key", JSONObject.NULL).put("campus_sync", "");
+            }
+            if (version < 6 && table.equals("accounts")) {
+                row.put("include_total", 1).put("plugin_id", JSONObject.NULL).put("plugin_latest", JSONObject.NULL)
+                        .put("plugin_settled", JSONObject.NULL).put("plugin_slot", "");
+            }
+            // 转账的转入账户列在 7 版加入，旧备份里的支出记录没有它。
+            if (version < 7 && table.equals("entries")) row.put("transfer_to", JSONObject.NULL);
+            boolean pageLog = table.equals("entries") && !row.has("node_dump");
+            if (row.length() != columns.length - (pageLog ? 1 : 0)) throw new IOException("Invalid backup columns");
             for (String column : columns) {
+                if (column.equals("node_dump")) {
+                    values.put(column, "");
+                    continue;
+                }
                 Object value = row.get(column);
                 boolean numeric = switch (column) {
                     case "id", "opening", "cents", "direction", "created", "state", "account", "revision",
-                            "enabled" -> true;
+                            "enabled", "include_total", "plugin_latest", "plugin_settled", "transfer_to" -> true;
                     default -> false;
                 };
-                if (value == JSONObject.NULL && (column.equals("account") || column.equals("fingerprint") || column.equals("refund_of"))) {
+                if (value == JSONObject.NULL && (column.equals("account") || column.equals("fingerprint") || column.equals("refund_of") || column.equals("campus_key") || column.equals("plugin_id")
+                        || column.equals("plugin_latest") || column.equals("plugin_settled")
+                        || column.equals("transfer_to"))) {
                     values.putNull(column);
                 } else if (numeric && (value instanceof Integer || value instanceof Long)) {
                     long number = ((Number) value).longValue();
-                    if ((column.equals("opening") || column.equals("cents")) && (number < -99_999_999_999L || number > 99_999_999_999L)) {
+                    if ((column.equals("opening") || column.equals("cents")
+                            || column.equals("plugin_latest") || column.equals("plugin_settled")) && (number < -99_999_999_999L || number > 99_999_999_999L)) {
                         throw new IOException("Amount out of range");
                     }
                     if (column.equals("direction") && number != 1 && number != -1) throw new IOException("Invalid direction");
+                    if (column.equals("plugin_settled") && number < 0) throw new IOException("Invalid settlement balance");
                     values.put(column, number);
                 } else if (!numeric && value instanceof String text && text.length() <= 1024) {
                     values.put(column, text);
                 } else throw new IOException("Invalid column value");
             }
             if (!table.equals("accounts")) {
+                if (table.equals("entries") && !row.isNull("refund_of") && row.getInt("direction") != 1) {
+                    throw new IOException("Invalid refund direction");
+                }
                 String category = row.getString("category");
                 if (Categories.adjustment(category)) {
+                    boolean campusRecharge = version >= 5 && Categories.BALANCE_ONLY.equals(category)
+                            && CampusSyncProvider.SOURCE.equals(row.optString("source"))
+                            && !row.isNull("fingerprint") && row.optInt("direction") == 1;
                     if (version < 3 || !table.equals("entries") || row.isNull("account")
                             || row.getInt("state") == Ledger.DRAFT || !row.isNull("refund_of")
-                            || !row.isNull("fingerprint") || !row.getString("source").isEmpty()) {
+                            || (!campusRecharge && (!row.isNull("fingerprint") || !row.getString("source").isEmpty()))) {
                         throw new IOException("Invalid balance adjustment");
                     }
-                } else if (!Categories.UNKNOWN.equals(category)
+                } else if (!Categories.UNKNOWN.equals(category) && !Categories.transfer(category)
                         && !Categories.forDirection(row.getInt("direction")).containsKey(category)) {
                     throw new IOException("Invalid category");
                 }

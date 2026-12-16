@@ -28,7 +28,7 @@ final class Cloud {
     record Provider(String label, String model, String endpoint) {}
     static final int CUSTOM = 2;
     static final Provider[] PROVIDERS = {
-            new Provider("阿里云百炼 · 千问 3.6 Flash", "qwen3.6-flash",
+            new Provider("阿里云百炼 · 千问 3.7 Flash", "qwen3.7-flash",
                     "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"),
             new Provider("DeepSeek 官方 · Flash", "deepseek-flash",
                     "https://api.deepseek.com/chat/completions"),
@@ -168,7 +168,7 @@ final class Cloud {
             if (provider != active(app) || !configuration.equals(signature(app, provider))) return;
             if (generation != store.generation()) return;
             Ledger.Entry entry = store.entry(id);
-            if (entry == null || entry.state() != Ledger.POSTED || entry.refund()) return;
+            if (entry == null || entry.state() != Ledger.POSTED || entry.fixedCategory()) return;
             String merchant = redact(entry.merchant());
             String payment = redact(entry.payment());
             if (payment.startsWith("亲属卡") || payment.startsWith("亲情卡")) payment = "亲属卡";
@@ -178,6 +178,7 @@ final class Cloud {
                 if (token.isEmpty()) return;
                 if (provider != active(app) || !configuration.equals(signature(app, provider))) return;
                 Extraction result = request(app, provider, token, entry.direction(), merchant, payment);
+                recordOrder(app, provider);
                 if (provider == active(app) && configuration.equals(signature(app, provider))
                         && store.enrich(entry, result.category(), result.method(), result.bank(), generation)) {
                     BillService.changed(app);
@@ -211,7 +212,55 @@ final class Cloud {
         TokenUsage previous = tokenUsage(context, provider);
         prefs(context).edit().putLong("token_input_" + provider, previous.input() + usage.input())
                 .putLong("token_output_" + provider, previous.output() + usage.output())
-                .putLong("token_total_" + provider, previous.total() + usage.total()).apply();
+                .putLong("token_total_" + provider, previous.total() + usage.total())
+                .putLong("cost_micro_" + provider, totalCostMicro(context, provider) + costMicro(provider, usage))
+                .apply();
+    }
+
+    /**
+     * 千问 3.7 Flash 普通对话价格（元/百万 tokens）：输入 32k 以内 0.2 / 0.8，
+     * 32k–256k 0.6 / 2.4，256k–1M 1.2 / 4.8。Batch 与显式缓存的价格不适用，缓存命中按未命中价估算。
+     */
+    private static final double[][] FLASH_PRICE = {{0.2, 0.8}, {0.6, 2.4}, {1.2, 4.8}};
+    private static final long CONTEXT_32K = 32_000;
+    private static final long CONTEXT_256K = 256_000;
+
+    /** 目前只收录了千问 3.7 Flash 的价格，其他服务商或自定义模型只统计 Token。 */
+    static boolean priced(int provider) {
+        return provider == 0;
+    }
+
+    /** 按本次请求的输入长度选档，返回这次调用的花费，单位百万分之一元。 */
+    static long costMicro(int provider, TokenUsage usage) {
+        if (!priced(provider)) return 0;
+        int tier = usage.input() <= CONTEXT_32K ? 0 : usage.input() <= CONTEXT_256K ? 1 : 2;
+        double[] price = FLASH_PRICE[tier];
+        return Math.round(usage.input() * price[0] + usage.output() * price[1]);
+    }
+
+    /** AI 分类识别过的订单笔数，不含测试连接。 */
+    static synchronized int orders(Context context, int provider) {
+        return prefs(context).getInt("orders_" + provider, 0);
+    }
+
+    private static synchronized void recordOrder(Context context, int provider) {
+        prefs(context).edit().putInt("orders_" + provider, orders(context, provider) + 1).apply();
+    }
+
+    static synchronized long totalCostMicro(Context context, int provider) {
+        var settings = prefs(context);
+        String key = "cost_micro_" + provider;
+        if (settings.contains(key)) return settings.getLong(key, 0);
+        if (!priced(provider)) return 0;
+        // 升级前只累计了 Token，按短请求档补一个基线，之后逐次累加。
+        TokenUsage usage = tokenUsage(context, provider);
+        return Math.round(usage.input() * FLASH_PRICE[0][0] + usage.output() * FLASH_PRICE[0][1]);
+    }
+
+    /** 百万分之一元转成元，保留两位小数。 */
+    static String yuan(long micro) {
+        return java.math.BigDecimal.valueOf(micro, 6)
+                .setScale(2, java.math.RoundingMode.HALF_UP).toPlainString();
     }
 
     static Extraction request(Context context, int index, String token, int direction, String merchant, String payment) throws Exception {

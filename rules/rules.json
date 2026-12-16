@@ -1,0 +1,459 @@
+{
+  "version": "2026.12.16.2",
+  "engine": 1,
+  "changes": "更新了 支付宝退款成功账单按「退款」分类独立计入收入",
+  "sources": [
+    {
+      "package": "com.tencent.mm",
+      "name": "微信",
+      "aliases": {},
+      "rules": [
+        {
+          "id": "零钱提现",
+          "all": [
+            "零钱提现-到.*",
+            "提现金额",
+            "提现银行",
+            "提现单号",
+            ".*(?:已到账|提现成功).*"
+          ],
+          "direction": "transfer",
+          "extract": {
+            "amount": "提现金额",
+            "merchant": "=零钱提现",
+            "payment": "=零钱",
+            "time": "到账时间",
+            "order": "提现单号"
+          },
+          "to": "提现银行",
+          "fee": "服务费"
+        },
+        {
+          "id": "零钱充值",
+          "all": [
+            "零钱充值-来自.*",
+            "充值时间",
+            ".*(?:充值完成|充值成功).*"
+          ],
+          "direction": "transfer",
+          "extract": {
+            "amount": "$recharge",
+            "merchant": "=零钱充值",
+            "payment": "~零钱充值-来自(.+)",
+            "time": "充值时间",
+            "order": "交易单号|充值单号"
+          },
+          "to": "=零钱",
+          "fallbackPayment": "支付方式"
+        },
+        {
+          "id": "转给他人",
+          "all": [
+            "转账\\s*[-－—]?\\s*转给.+",
+            "对方已收钱"
+          ],
+          "direction": "expense",
+          "extract": {
+            "amount": "$header",
+            "merchant": "~转账\\s*[-－—]?\\s*转给(.+)",
+            "payment": "支付方式|付款方式",
+            "time": "转账时间",
+            "order": "转账单号|交易单号"
+          },
+          "status": "对方已收钱",
+          "sign": "-",
+          "category": "transfer_expense",
+          "requireIdentity": true
+        },
+        {
+          "id": "领红包",
+          "all": [
+            "已存入零钱.*",
+            ".+的红包"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$packet",
+            "merchant": "=微信红包",
+            "payment": "=零钱",
+            "time": "",
+            "order": ""
+          },
+          "result": true,
+          "quick": true
+        },
+        {
+          "id": "转账收款到账",
+          "all": [
+            "你已收款.*已存入零钱.*"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$receipt",
+            "merchant": "=微信转账收款",
+            "payment": "=零钱",
+            "time": "$lastTime",
+            "order": ""
+          },
+          "result": true,
+          "quick": true
+        },
+        {
+          "id": "二维码收款",
+          "all": [
+            ".*已收钱.*|已收款",
+            "二维码收款.*"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$positive",
+            "merchant": "=二维码收款",
+            "payment": "=零钱",
+            "time": "支付时间|交易时间|付款时间|收款时间",
+            "order": "转账单号"
+          }
+        },
+        {
+          "id": "扫码付款",
+          "all": [
+            "扫二维码付款-给.*",
+            "支付成功|已支付"
+          ],
+          "direction": "expense",
+          "extract": {
+            "amount": "$unsigned",
+            "merchant": "~扫二维码付款-给(.+)",
+            "payment": "支付方式",
+            "time": "转账时间|支付时间",
+            "order": "转账单号|交易单号"
+          }
+        },
+        {
+          "id": "退款",
+          "all": [
+            "退款状态.*"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$header",
+            "merchant": "$title",
+            "payment": "退款方式",
+            "time": "退款时间",
+            "order": "退款单号"
+          },
+          "statusField": "退款状态",
+          "status": "已退款|退款成功",
+          "sign": "+",
+          "category": "refund",
+          "requireIdentity": true
+        },
+        {
+          "id": "微信红包详情",
+          "all": [
+            "微信红包.*",
+            "已存入零钱"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$header",
+            "merchant": "=微信红包",
+            "payment": "=零钱",
+            "time": "收款时间",
+            "order": "交易单号|订单号|交易号|微信支付单号"
+          },
+          "title": "微信红包.*",
+          "status": "已存入零钱",
+          "sign": "+",
+          "requireOrderTime": true
+        },
+        {
+          "id": "微信群收款详情",
+          "all": [
+            "群收款.*",
+            "已存入零钱"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$header",
+            "merchant": "=微信群收款",
+            "payment": "=零钱",
+            "time": "收款时间",
+            "order": "交易单号"
+          },
+          "title": "群收款.*",
+          "status": "已存入零钱",
+          "sign": "+",
+          "requireOrderTime": true
+        },
+        {
+          "id": "微信转账收款详情",
+          "all": [
+            "转账\\s*[-－—]?\\s*来自.+",
+            "已存入零钱"
+          ],
+          "direction": "income",
+          "extract": {
+            "amount": "$header",
+            "merchant": "=微信转账收款",
+            "payment": "=零钱",
+            "time": "收款时间",
+            "order": "转账单号|交易单号"
+          },
+          "title": "转账\\s*[-－—]?\\s*来自.+",
+          "status": "已存入零钱",
+          "sign": "+",
+          "requireOrderTime": true
+        },
+        {
+          "id": "账单详情与支付结果",
+          "template": "payment",
+          "success": "支付成功|付款成功|交易成功|已支付|收款成功|已收款|已到账",
+          "detailStatus": "已退款|部分退款|已部分退款|全额退款|已全额退款|退款成功",
+          "paymentResult": "支付成功|付款成功|微信支付成功",
+          "incomeResult": "收款成功|已收款",
+          "extract": {
+            "order": "交易单号|订单号|交易号|支付宝交易号|微信支付单号",
+            "time": "支付时间|交易时间|付款时间|收款时间",
+            "payment": "支付方式|付款方式|扣款账户|收款方式|到账账户",
+            "status": "当前状态|交易状态|订单状态",
+            "direction": "收支类型|收/支|收支",
+            "paid": "实付金额|实付|实际支付|实付款|支付金额|付款金额",
+            "received": "实收金额|收款金额",
+            "amount": "交易金额|金额",
+            "merchant": "商家名称|商户名称|商家|收款方|付款方",
+            "fallbackMerchant": "商户全称|收款方全称|商品说明|商品|交易对方|对方账户"
+          },
+          "incomeDirection": "收入|收款",
+          "expenseDirection": "支出|付款",
+          "incomeStatus": "收款成功|已收款|已到账",
+          "expenseStatus": "支付成功|付款成功|已支付"
+        }
+      ],
+      "english": {
+        "Current Status": "当前状态",
+        "Transaction Status": "当前状态",
+        "Payment Time": "支付时间",
+        "Payment time": "支付时间",
+        "Transaction Time": "支付时间",
+        "Transaction time": "支付时间",
+        "Payment Date": "支付时间",
+        "Payment Method": "支付方式",
+        "Payment method": "支付方式",
+        "Payment Type": "支付方式",
+        "Merchant": "商户名称",
+        "Merchant Name": "商户名称",
+        "Merchant name": "商户名称",
+        "Acquirer": "收单机构",
+        "Acquiring Institution": "收单机构",
+        "Products": "商品",
+        "Product": "商品",
+        "Product Name": "商品",
+        "Item description": "商品说明",
+        "Item Description": "商品说明",
+        "Full name of payee": "收款方全称",
+        "Payee full name": "收款方全称",
+        "Payee Name": "收款方全称",
+        "Bonus": "支付奖励",
+        "Rewards": "支付奖励",
+        "Bill Management": "账单管理",
+        "Transaction Details": "账单详情",
+        "Bill Details": "账单详情",
+        "Bill details": "账单详情",
+        "Transaction Services": "交易服务",
+        "Transaction Order No.": "交易单号",
+        "Transaction Order No": "交易单号",
+        "Merchant Order No.": "商户单号",
+        "Merchant Order No": "商户单号",
+        "Transaction No.": "交易单号",
+        "Transaction Number": "交易单号",
+        "Transaction ID": "交易单号",
+        "Transaction id": "交易单号",
+        "Merchant ID": "商户单号",
+        "Merchant No.": "商户单号",
+        "Transaction successful": "交易成功",
+        "Transaction Successful": "交易成功",
+        "Payment successful": "支付成功",
+        "Payment Success": "支付成功",
+        "Payment success": "支付成功",
+        "Payment failed": "支付失败",
+        "Payment Failed": "支付失败",
+        "Payment failure": "支付失败",
+        "Pending payment": "待支付",
+        "Awaiting payment": "待支付",
+        "Refunded": "退款成功",
+        "Refund successful": "退款成功",
+        "Refund Successful": "退款成功",
+        "Refund in progress": "退款中",
+        "Refunding": "退款中",
+        "Balance": "零钱",
+        "Yu'ebao": "余额宝",
+        "Yu E Bao": "余额宝",
+        "Huabei": "花呗"
+      },
+      "reject": "(?i)支付失败|支付中|待支付|等待付款|交易关闭|已取消|支付密码|付款码|USD|HKD|JPY|EUR|美元|港币|日元|欧元",
+      "transferOnly": "转账成功|提现成功"
+    },
+    {
+      "package": "com.eg.android.AlipayGphone",
+      "name": "支付宝",
+      "aliases": {},
+      "rules": [
+        {
+          "id": "退款",
+          "all": [
+            "退款成功",
+            "退款方式.*",
+            "创建时间.*",
+            "退款[-－—].+"
+          ],
+          "direction": "income",
+          "category": "refund",
+          "requirePayment": true,
+          "extract": {
+            "amount": "$unsigned",
+            "merchant": "~退款[-－—](.+)",
+            "payment": "退款方式",
+            "time": "创建时间",
+            "order": "退款单号"
+          }
+        },
+        {
+          "id": "转出到银行卡",
+          "all": [
+            "转出说明",
+            "转入账户",
+            ".*(?:转出成功|银行入账成功).*"
+          ],
+          "direction": "transfer",
+          "extract": {
+            "amount": "$unsigned",
+            "merchant": "=转出到银行卡",
+            "payment": "$withdrawalAccount",
+            "time": "创建时间",
+            "order": "交易单号|转账单号|订单号"
+          },
+          "to": "转入账户"
+        },
+        {
+          "id": "主动还款",
+          "all": [
+            "还款成功|还款完成",
+            "还款到.*"
+          ],
+          "direction": "expense",
+          "extract": {
+            "amount": "$unsigned",
+            "merchant": "$repayment",
+            "payment": "付款方式|支付方式",
+            "time": "创建时间|还款时间",
+            "order": "交易单号|还款单号|订单号"
+          },
+          "requirePayment": true
+        },
+        {
+          "id": "账单详情与支付结果",
+          "template": "payment",
+          "success": "支付成功|付款成功|交易成功|已支付|收款成功|已收款|已到账",
+          "detailStatus": "交易成功|自动扣款成功|扣款成功",
+          "paymentResult": "支付成功|付款成功",
+          "incomeResult": "收款成功|已收款",
+          "extract": {
+            "order": "交易单号|订单号|交易号|支付宝交易号|微信支付单号",
+            "time": "支付时间|交易时间|付款时间|收款时间",
+            "payment": "支付方式|付款方式|扣款账户|收款方式|到账账户",
+            "status": "当前状态|交易状态|订单状态",
+            "direction": "收支类型|收/支|收支",
+            "paid": "实付金额|实付|实际支付|实付款|支付金额|付款金额",
+            "received": "实收金额|收款金额",
+            "amount": "交易金额|金额",
+            "merchant": "商家名称|商户名称|商家|收款方|付款方",
+            "fallbackMerchant": "商户全称|收款方全称|商品说明|商品|交易对方|对方账户",
+            "gross": "原订单金额|订单金额|订单总额|商品金额|商品总额"
+          },
+          "discount": "^(?:商家优惠|平台优惠|优惠金额|红包抵扣|优惠抵扣|立减金额|碰一下立减|立减|优惠)\\s*[:：]?\\s*(.*)$",
+          "discountNote": "已优惠|共优惠|节省|优惠券|活动|规则|说明|明细|最高|可用|门槛|笔笔|详情|暂无",
+          "incomeDirection": "收入|收款",
+          "expenseDirection": "支出|付款",
+          "incomeStatus": "收款成功|已收款|已到账",
+          "expenseStatus": "支付成功|付款成功|已支付"
+        }
+      ],
+      "english": {
+        "Current Status": "当前状态",
+        "Transaction Status": "当前状态",
+        "Payment Time": "支付时间",
+        "Payment time": "支付时间",
+        "Transaction Time": "支付时间",
+        "Transaction time": "支付时间",
+        "Payment Date": "支付时间",
+        "Payment Method": "支付方式",
+        "Payment method": "支付方式",
+        "Payment Type": "支付方式",
+        "Merchant": "商户名称",
+        "Merchant Name": "商户名称",
+        "Merchant name": "商户名称",
+        "Acquirer": "收单机构",
+        "Acquiring Institution": "收单机构",
+        "Products": "商品",
+        "Product": "商品",
+        "Product Name": "商品",
+        "Item description": "商品说明",
+        "Item Description": "商品说明",
+        "Full name of payee": "收款方全称",
+        "Payee full name": "收款方全称",
+        "Payee Name": "收款方全称",
+        "Bonus": "支付奖励",
+        "Rewards": "支付奖励",
+        "Bill Management": "账单管理",
+        "Transaction Details": "账单详情",
+        "Bill Details": "账单详情",
+        "Bill details": "账单详情",
+        "Transaction Services": "交易服务",
+        "Transaction Order No.": "交易单号",
+        "Transaction Order No": "交易单号",
+        "Merchant Order No.": "商户单号",
+        "Merchant Order No": "商户单号",
+        "Transaction No.": "交易号",
+        "Transaction Number": "交易号",
+        "Transaction ID": "交易号",
+        "Transaction id": "交易号",
+        "Merchant ID": "商户单号",
+        "Merchant No.": "商户单号",
+        "Transaction successful": "交易成功",
+        "Transaction Successful": "交易成功",
+        "Payment successful": "支付成功",
+        "Payment Success": "支付成功",
+        "Payment success": "支付成功",
+        "Payment failed": "支付失败",
+        "Payment Failed": "支付失败",
+        "Payment failure": "支付失败",
+        "Pending payment": "待支付",
+        "Awaiting payment": "待支付",
+        "Refunded": "退款成功",
+        "Refund successful": "退款成功",
+        "Refund Successful": "退款成功",
+        "Refund in progress": "退款中",
+        "Refunding": "退款中",
+        "Balance": "余额",
+        "Yu'ebao": "余额宝",
+        "Yu E Bao": "余额宝",
+        "Huabei": "花呗"
+      },
+      "normalize": {
+        "labels": "(?<![\\p{IsHan}A-Za-z0-9])(账单详情|当前状态|交易状态|订单状态|支付时间|付款时间|收款时间|交易时间|付款方式|支付方式|到账账户|收款方式|商品说明|收款方全称|商户全称|交易单号|支付宝交易号|订单号|交易号|实付金额|付款金额|交易金额|收款金额|账单管理|收单机构|清算机构|支付奖励|服务详情)(?:[：:]|(?=\\s|$))",
+        "directionAmount": "^(支出|收入)[：:]?\\s*([¥￥]?\\s*[0-9,]+(?:[.][0-9]{1,2})?\\s*元?)$",
+        "success": "(?<![\\p{IsHan}])(?:交易成功|自动扣款成功|扣款成功)(?![\\p{IsHan}])"
+      },
+      "reject": "(?i)支付失败|支付中|待支付|等待付款|交易关闭|已取消|支付密码|付款码|USD|HKD|JPY|EUR|美元|港币|日元|欧元",
+      "transferOnly": "转账成功|提现成功"
+    }
+  ],
+  "publishedAt": "2026-12-16T17:25:26+08:00",
+  "history": [
+    {
+      "version": "2026.12.16.1",
+      "publishedAt": "2026-12-16T17:22:15+08:00",
+      "changes": "新增微信转账收支、红包、扫码、退款、充值与提现识别。\n新增支付宝还款、转出、优惠实付和账单详情识别。"
+    }
+  ]
+}

@@ -51,11 +51,9 @@ public final class NotifyService extends NotificationListenerService {
         String merchant = !rule.merchant().isBlank() ? rule.merchant()
                 : !title.isBlank() ? title : pkg;
         Ledger ledger = Ledger.get(this);
-        long account = rule.account() != 0 ? rule.account()
-                : ledger.merchantAccount(merchant, rule.direction());
         var bill = new Bill(pkg, "", cents, rule.direction(), merchant, rule.payment(), "",
                 Instant.ofEpochMilli(posted_at).atZone(ZoneId.systemDefault()).format(TIME), false);
-        Ledger.Notify result = ledger.addFromNotify(bill, account, rule.category());
+        Ledger.Notify result = ledger.addFromNotify(bill, rule.account(), rule.category());
         if (result.id() <= 0) return;
         BillService.changed(this);
         // 同一笔支付的其他应用通知只做合并，不再重复提示。

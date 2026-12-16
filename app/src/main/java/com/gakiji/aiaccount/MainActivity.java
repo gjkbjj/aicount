@@ -76,7 +76,7 @@ public final class MainActivity extends Activity {
     private static final long MCP_DURATION = 15 * 60 * 1000L;
     private int page;
     private final android.window.OnBackInvokedCallback backHome =
-            () -> navigate(page == 7 ? 2 : page == 8 ? 3 : 0);
+            () -> navigate(page == 7 ? 2 : (page == 8 || page == 9 || page == 10) ? 3 : 0);
     private long selectedAccount;
     private boolean selectingDrafts;
     private final java.util.Set<Long> selectedDrafts = new java.util.LinkedHashSet<>();
@@ -109,6 +109,7 @@ public final class MainActivity extends Activity {
 
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        RuleSync.init(this);
         store = Ledger.get(this);
         serviceEnabled = billServiceEnabled();
         if (state != null) {
@@ -145,6 +146,7 @@ public final class MainActivity extends Activity {
         if (root != null && page != 5) render();
         autoBackup();
         checkUpdates(false);
+        RuleSync.start(this,false,null);
         if (updateRelease != null) showUpdatePrompt();
     }
 
@@ -170,6 +172,7 @@ public final class MainActivity extends Activity {
     }
 
     private void render() {
+        if ((page == 2 || page == 7) && !store.accountManagementEnabled()) page = 0;
         if ((page != 0) != backRegistered) {
             backRegistered = page != 0;
             if (backRegistered) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -178,6 +181,10 @@ public final class MainActivity extends Activity {
         }
         root.removeAllViews();
         historyRows = null;
+        accountNames.clear();
+        if (store.accountManagementEnabled()) {
+            store.accounts().forEach(account -> accountNames.put(account.id(), account.name()));
+        }
         Account details = page == 7 ? store.accounts().stream().filter(a -> a.id() == selectedAccount)
                 .findFirst().orElse(null) : null;
         String title = switch (page) {
@@ -189,25 +196,44 @@ public final class MainActivity extends Activity {
             case 6 -> "流水";
             case 7 -> details == null ? "账户流水" : details.name();
             case 8 -> "通知规则";
+            case 9 -> "插件管理";
+            case 10 -> "识别规则";
             default -> "AI 记账";
         };
         LinearLayout header = horizontal();
         header.setPadding(dp(20), dp(12), dp(20), dp(8));
         if (page == 1 || page == 5 || page == 6) header.addView(iconAction(R.drawable.ui_back, "返回首页", () -> navigate(0)));
         if (page == 7) header.addView(iconAction(R.drawable.ui_back, "返回账户", () -> navigate(2)));
-        if (page == 8) header.addView(iconAction(R.drawable.ui_back, "返回设置", () -> navigate(3)));
+        if (page == 8 || page == 9 || page == 10) header.addView(iconAction(R.drawable.ui_back, "返回设置", () -> navigate(3)));
         TextView heading = text(title, 26, INK, true);
         heading.setAccessibilityHeading(true);
         header.addView(heading, new LayoutParams(0, -2, 1));
+        if (page == 9) header.addView(iconAction(R.drawable.ui_plus, "添加插件", () ->
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_PLUGIN)));
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         body = column(0);
-        body.setPadding(dp(20), dp(4), dp(20), dp(18));
+        body.setPadding(dp(20), dp(4), dp(20), dp(page == 0 ? 84 : 18));
         scroll.addView(body);
-        root.addView(scroll, new LayoutParams(-1, 0, 1));
+        if (page == 0) {
+            var content = new android.widget.FrameLayout(this);
+            content.addView(scroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            var add = iconAction(R.drawable.ui_plus, "记一笔", () -> navigate(5));
+            add.setBackground(shape(ACCENT, 20));
+            add.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+            add.setElevation(dp(4));
+            var position = new android.widget.FrameLayout.LayoutParams(dp(56), dp(56),
+                    android.view.Gravity.BOTTOM | android.view.Gravity.END);
+            position.setMargins(dp(20), 0, dp(20), dp(16));
+            content.addView(add, position);
+            root.addView(content, new LayoutParams(-1, 0, 1));
+        } else {
+            root.addView(scroll, new LayoutParams(-1, 0, 1));
+        }
         switch (page) {
             case 1 -> drafts();
             case 2 -> accounts();
@@ -217,6 +243,8 @@ public final class MainActivity extends Activity {
             case 6 -> history();
             case 7 -> accountDetails(details);
             case 8 -> notifyRules();
+            case 9 -> pluginManager();
+            case 10 -> recognitionRules();
             default -> dashboard();
         }
         if (page != 5) addNavigation();
@@ -235,29 +263,22 @@ public final class MainActivity extends Activity {
         LinearLayout bar = horizontal();
         bar.setPadding(dp(6), dp(4), dp(6), dp(4));
         bar.setBackground(shape(NAVY, 30));
-        String[] labels = {"首页", "统计", "记一笔", "账户", "设置"};
-        int[] destinations = {0, 4, 5, 2, 3};
-        int[] icons = {R.drawable.ui_home, R.drawable.ui_investment, R.drawable.ui_plus, R.drawable.ui_wallet, R.drawable.ui_settings};
+        String[] labels = {"首页", "统计", "账户", "设置"};
+        int[] destinations = {0, 4, 2, 3};
+        int[] icons = {R.drawable.ui_home, R.drawable.ui_investment, R.drawable.ui_wallet, R.drawable.ui_settings};
+        boolean manageAccounts = store.accountManagementEnabled();
         for (int i = 0; i < labels.length; i++) {
             int destination = destinations[i];
+            if (destination == 2 && !manageAccounts) continue;
             boolean current = page == destination || ((page == 1 || page == 6) && destination == 0)
-                    || (page == 7 && destination == 2) || (page == 8 && destination == 3);
+                    || (page == 7 && destination == 2) || ((page == 8 || page == 9 || page == 10) && destination == 3);
             LinearLayout item = column(0);
             item.setGravity(android.view.Gravity.CENTER);
-            var glyph = icon(icons[i], destination == 5 ? NAVY : current ? Color.WHITE : 0xffc7cae2,
-                    destination == 5 ? 22 : 20);
-            if (destination == 5) {
-                var button = new android.widget.FrameLayout(this);
-                button.setBackground(shape(0xffdde0ff, 22));
-                button.addView(glyph, new android.widget.FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER));
-                item.addView(button, new LayoutParams(dp(40), dp(40)));
-            } else {
-                item.addView(glyph);
-                var label = text(labels[i], 11, current ? Color.WHITE : 0xffc7cae2, current);
-                label.setPadding(0, dp(3), 0, 0);
-                label.setGravity(android.view.Gravity.CENTER);
-                item.addView(label);
-            }
+            item.addView(icon(icons[i], current ? Color.WHITE : 0xffc7cae2, 20));
+            var label = text(labels[i], 11, current ? Color.WHITE : 0xffc7cae2, current);
+            label.setPadding(0, dp(3), 0, 0);
+            label.setGravity(android.view.Gravity.CENTER);
+            item.addView(label);
             item.setContentDescription(labels[i]);
             item.setSelected(current);
             item.setFocusable(true);
@@ -274,7 +295,7 @@ public final class MainActivity extends Activity {
         var overview = LedgerStatistics.chart(store, LedgerStatistics.Period.MONTH, month);
         var totals = overview.totals();
         long income = totals.income;
-        long expense = totals.expense - totals.refund;
+        long expense = totals.expense;
         var summary = column(20);
         var gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0xff202447, 0xff363c77, 0xff5463bf});
@@ -283,6 +304,7 @@ public final class MainActivity extends Activity {
         var heroParams = new LayoutParams(-1, -2);
         heroParams.bottomMargin = dp(12);
         body.addView(summary, heroParams);
+        pendingBanner();
 
         LinearLayout top = horizontal();
         top.addView(text("本月净收支", 14, 0xffe2e5ff, true), new LayoutParams(0, -2, 1));
@@ -303,7 +325,7 @@ public final class MainActivity extends Activity {
         String date = month.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd E", java.util.Locale.CHINA));
         todayRow.addView(text("今天 " + date, 14, INK, true), new LayoutParams(0, -2, 1));
         todayRow.addView(text("收 " + money(daily.income), 13, POSITIVE, true));
-        var spent = text("支 " + money(daily.expense - daily.refund), 13, 0xffad4237, true);
+        var spent = text("支 " + money(daily.expense), 13, 0xffad4237, true);
         spent.setPadding(dp(9), dp(4), 0, dp(6));
         todayRow.addView(spent);
         today.addView(todayRow);
@@ -312,7 +334,7 @@ public final class MainActivity extends Activity {
         var recent = panel();
         var latest = store.entries(Ledger.POSTED, "", 0, 4);
         var names = new java.util.HashMap<Long, String>();
-        if (!latest.isEmpty()) store.accounts().forEach(account -> names.put(account.id(), account.name()));
+        if (!latest.isEmpty() && store.accountManagementEnabled()) store.accounts().forEach(account -> names.put(account.id(), account.name()));
         if (latest.isEmpty()) recent.addView(text("暂无流水", 14, MUTED, false));
         for (Entry entry : latest) {
             recent.addView(transactionRow(entry, month, names.get(entry.account())));
@@ -321,24 +343,26 @@ public final class MainActivity extends Activity {
         more.setGravity(android.view.Gravity.CENTER);
         recent.addView(more);
         body.addView(recent);
+    }
 
+    /** 待确认账单的提示条：放在本月卡片下面，一进首页就能看到还有多少笔要处理。 */
+    private void pendingBanner() {
         int pendingCount = store.draftCount();
-        if (pendingCount > 0) {
-            LinearLayout pending = horizontal();
-            pending.setPadding(dp(14), dp(10), dp(14), dp(14));
-            pending.setBackground(shape(0xffeceeff, 18));
-            pending.addView(icon(R.drawable.ui_pending, ACCENT, 20));
-            var title = text("待确认账单", 15, INK, true);
-            title.setPadding(dp(12), 0, 0, 0);
-            pending.addView(title, new LayoutParams(0, -2, 1));
-            pending.addView(text(pendingCount + " 笔", 13, ACCENT, true));
-            pending.addView(icon(R.drawable.ui_chevron, ACCENT, 20));
-            pending.setOnClickListener(view -> navigate(1));
-            pending.setFocusable(true);
-            var spacing = new LayoutParams(-1, -2);
-            spacing.bottomMargin = dp(12);
-            body.addView(pending, spacing);
-        }
+        if (pendingCount <= 0) return;
+        LinearLayout pending = horizontal();
+        pending.setPadding(dp(14), dp(10), dp(14), dp(14));
+        pending.setBackground(shape(0xffeceeff, 18));
+        pending.addView(icon(R.drawable.ui_pending, ACCENT, 20));
+        var title = text("待确认账单", 15, INK, true);
+        title.setPadding(dp(12), 0, 0, 0);
+        pending.addView(title, new LayoutParams(0, -2, 1));
+        pending.addView(text(pendingCount + " 笔", 13, ACCENT, true));
+        pending.addView(icon(R.drawable.ui_chevron, ACCENT, 20));
+        pending.setOnClickListener(view -> navigate(1));
+        pending.setFocusable(true);
+        var spacing = new LayoutParams(-1, -2);
+        spacing.bottomMargin = dp(12);
+        body.addView(pending, spacing);
     }
 
     private LinearLayout summaryValue(String title, long cents, int glyph) {
@@ -390,9 +414,9 @@ public final class MainActivity extends Activity {
         body.addView(statCard("收入", totals.income, totals.receipts, data.incomes(), data.incomeGroups(), POSITIVE, data.days()));
         var summary = panel();
         summary.addView(text("收支汇总", 16, INK, true));
-        summary.addView(statLine("退款", "¥" + money(totals.refund) + " · " + totals.refunds + " 笔"));
-        summary.addView(statLine("净支出", "¥" + money(totals.expense - totals.refund)));
-        summary.addView(statLine("净收支", "¥" + money(totals.income - totals.expense + totals.refund)));
+        summary.addView(statLine("收入中退款", "¥" + money(totals.refund) + " · " + totals.refunds + " 笔"));
+        summary.addView(statLine("支出", "¥" + money(totals.expense)));
+        summary.addView(statLine("净收支", "¥" + money(totals.income - totals.expense)));
         body.addView(summary);
     }
 
@@ -530,6 +554,8 @@ public final class MainActivity extends Activity {
     private void manualEntry() {
         var form = panel();
         form.setFocusableInTouchMode(true);
+        boolean manageAccounts = store.accountManagementEnabled();
+        List<Account> accounts = manageAccounts ? store.accounts() : List.of();
         LinearLayout types = horizontal();
         Button expense = button("支出", true, () -> {});
         Button income = button("收入", false, () -> {});
@@ -537,6 +563,14 @@ public final class MainActivity extends Activity {
         var second = new LayoutParams(0, dp(48), 1);
         second.leftMargin = dp(6);
         types.addView(income, second);
+        // 没有账户就说不清钱从哪转到哪，这时不提供转账。
+        Button transferChip = null;
+        if (manageAccounts) {
+            transferChip = button("转账", false, () -> {});
+            var third = new LayoutParams(0, dp(48), 1);
+            third.leftMargin = dp(6);
+            types.addView(transferChip, third);
+        }
         form.addView(types);
 
         int[] direction = {-1};
@@ -553,50 +587,19 @@ public final class MainActivity extends Activity {
         form.addView(heading);
         LinearLayout grid = column(0);
         form.addView(grid);
-        java.util.function.IntConsumer chooseDirection = value -> {
-            if (direction[0] != value) category[0] = Categories.fallback(value);
-            direction[0] = value;
-            styleFilter(expense, value < 0);
-            styleFilter(income, value > 0);
-            showChosenCategory(chosen, category[0], value);
-            amountLabel.setTextColor(value < 0 ? 0xffac4737 : POSITIVE);
-            grid.removeAllViews();
-            var chips = new java.util.LinkedHashMap<String, Button>();
-            LinearLayout row = null;
-            for (var option : Categories.forDirection(value).entrySet()) {
-                if (chips.size() % 4 == 0) {
-                    row = horizontal();
-                    grid.addView(row);
-                }
-                String id = option.getKey();
-                Button chip = button(option.getValue(), false, () -> {
-                    category[0] = id;
-                    showChosenCategory(chosen, id, value);
-                    chips.forEach((key, item) -> styleCategory(item, key.equals(id)));
-                });
-                chip.setTextSize(12);
-                chip.setPadding(dp(2), dp(5), dp(2), dp(4));
-                chip.setCompoundDrawables(null, categoryDrawable(id), null, null);
-                styleCategory(chip, id.equals(category[0]));
-                chips.put(id, chip);
-                var cell = keySize(62);
-                cell.width = 0;
-                cell.weight = 1;
-                row.addView(chip, cell);
-            }
-            while (row.getChildCount() < 4) row.addView(new View(this), new LayoutParams(0, 0, 1));
-        };
-        expense.setOnClickListener(view -> chooseDirection.accept(-1));
-        income.setOnClickListener(view -> chooseDirection.accept(1));
-        chooseDirection.accept(-1);
 
         EditText merchant = input(form, "商家或说明", "", InputType.TYPE_CLASS_TEXT, 80);
-        EditText payment = input(form, "支付方式（可选）", "", InputType.TYPE_CLASS_TEXT, 80);
-        var accounts = store.accounts();
-        var accountNames = new ArrayList<String>();
-        accountNames.add("未分配账户");
-        accounts.forEach(account -> accountNames.add(account.name()));
-        Spinner account = spinner(form, "账户", accountNames);
+        LinearLayout paymentBox = column(0);
+        form.addView(paymentBox);
+        EditText payment = input(paymentBox, "支付方式（可选）", "", InputType.TYPE_CLASS_TEXT, 80);
+        LinearLayout singleBox = column(0);
+        form.addView(singleBox);
+        Spinner account = manageAccounts ? accountSpinner(singleBox, accounts) : null;
+        LinearLayout transferBox = column(0);
+        transferBox.setVisibility(View.GONE);
+        form.addView(transferBox);
+        Spinner fromAccount = manageAccounts ? accountSpinner(transferBox, accounts, "转出账户") : null;
+        Spinner toAccount = manageAccounts ? accountSpinner(transferBox, accounts, "转入账户") : null;
 
         java.time.LocalDateTime[] selected = {java.time.LocalDateTime.now()};
         var dateFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -617,23 +620,93 @@ public final class MainActivity extends Activity {
 
         CheckBox remember = new CheckBox(this);
         addCategoryRule(form, remember);
+
+        Button transfer = transferChip;
+        java.util.function.IntConsumer chooseMode = value -> {
+            boolean transferring = value == 0;
+            if (!transferring && direction[0] != value) category[0] = Categories.fallback(value);
+            direction[0] = value;
+            styleFilter(expense, value < 0);
+            styleFilter(income, value > 0);
+            if (transfer != null) styleFilter(transfer, transferring);
+            if (transferring) showChosenCategory(chosen, Categories.TRANSFER, -1);
+            else showChosenCategory(chosen, category[0], value);
+            amountLabel.setTextColor(transferring ? INK : value < 0 ? 0xffac4737 : POSITIVE);
+            grid.removeAllViews();
+            grid.setVisibility(transferring ? View.GONE : View.VISIBLE);
+            if (!transferring) {
+                var chips = new java.util.LinkedHashMap<String, Button>();
+                LinearLayout row = null;
+                for (var option : Categories.forDirection(value).entrySet()) {
+                    if (chips.size() % 4 == 0) {
+                        row = horizontal();
+                        grid.addView(row);
+                    }
+                    String id = option.getKey();
+                    Button chip = button(option.getValue(), false, () -> {
+                        category[0] = id;
+                        showChosenCategory(chosen, id, value);
+                        chips.forEach((key, item) -> styleCategory(item, key.equals(id)));
+                    });
+                    chip.setTextSize(12);
+                    chip.setPadding(dp(2), dp(5), dp(2), dp(4));
+                    chip.setCompoundDrawables(null, categoryDrawable(id), null, null);
+                    styleCategory(chip, id.equals(category[0]));
+                    chips.put(id, chip);
+                    var cell = keySize(62);
+                    cell.width = 0;
+                    cell.weight = 1;
+                    row.addView(chip, cell);
+                }
+                while (row.getChildCount() < 4) row.addView(new View(this), new LayoutParams(0, 0, 1));
+            }
+            paymentBox.setVisibility(transferring ? View.GONE : View.VISIBLE);
+            singleBox.setVisibility(transferring ? View.GONE : View.VISIBLE);
+            transferBox.setVisibility(transferring ? View.VISIBLE : View.GONE);
+            remember.setVisibility(transferring ? View.GONE : View.VISIBLE);
+        };
+        expense.setOnClickListener(view -> chooseMode.accept(-1));
+        income.setOnClickListener(view -> chooseMode.accept(1));
+        if (transfer != null) transfer.setOnClickListener(view -> chooseMode.accept(0));
+        chooseMode.accept(-1);
+
         java.util.function.Consumer<Boolean> save = again -> {
             long cents = Bill.amountCents(amount.toString());
             if (cents <= 0) {
                 toast("请输入大于零的金额");
                 return;
             }
-            int index = account.getSelectedItemPosition();
-            long accountId = index <= 0 ? 0 : accounts.get(index - 1).id();
-            String method = value(payment).replaceAll("\\d{5,}", "••••");
-            Bill bill = new Bill("", "", cents, direction[0], value(merchant), method, "", selected[0].format(dateFormat), false);
-            long id = store.addManual(bill, category[0], accountId, remember.isChecked());
+            boolean transferring = direction[0] == 0;
+            long id;
+            if (transferring) {
+                long from = fromAccount == null ? 0 : accountAt(accounts, fromAccount);
+                long to = toAccount == null ? 0 : accountAt(accounts, toAccount);
+                if (from == 0 || to == 0) {
+                    toast("请选择转出和转入账户");
+                    return;
+                }
+                if (from == to) {
+                    toast("转出和转入不能是同一个账户");
+                    return;
+                }
+                String name = value(merchant);
+                Bill bill = new Bill("", "", cents, -1, name.isBlank() ? "转账" : name, "",
+                        "", selected[0].format(dateFormat), false);
+                id = store.addManualTransfer(bill, from, to);
+            } else {
+                int index = account == null ? 0 : account.getSelectedItemPosition();
+                long accountId = index <= 0 ? 0 : accounts.get(index - 1).id();
+                String method = value(payment).replaceAll("\\d{5,}", "••••");
+                Bill bill = new Bill("", "", cents, direction[0], value(merchant), method, "",
+                        selected[0].format(dateFormat), false);
+                id = store.addManual(bill, category[0], accountId, remember.isChecked());
+            }
             if (id < 0) {
                 toast("账单保存失败");
                 return;
             }
             getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(form.getWindowToken(), 0);
-            Cloud.enrich(this, id);
+            if (!transferring) Cloud.enrich(this, id);
             if (again) {
                 amount.setLength(0);
                 amountLabel.setText("0.00");
@@ -740,11 +813,22 @@ public final class MainActivity extends Activity {
         selectedDrafts.retainAll(visible);
         if (rows.isEmpty()) selectingDrafts = false;
         if (!selectingDrafts) {
-            if (!rows.isEmpty()) body.addView(button("多选", false, () -> {
+            if (rows.isEmpty()) {
+                transactionRows(body, rows, "暂无待确认账单", true);
+                return;
+            }
+            body.addView(button("多选", false, () -> {
                 selectingDrafts = true;
                 render();
             }));
-            transactionRows(body, rows, "暂无待确认账单", true);
+            for (Entry entry : rows) {
+                var row = horizontal();
+                row.addView(transactionRow(entry), new LayoutParams(0, -2, 1));
+                row.addView(iconAction(R.drawable.ui_copy, "复制这笔账单的页面日志", () -> copyNodeDump(entry)));
+                var params = new LayoutParams(-1, -2);
+                params.bottomMargin = dp(5);
+                body.addView(row, params);
+            }
             return;
         }
 
@@ -753,8 +837,10 @@ public final class MainActivity extends Activity {
         all.setText("全选本页");
         var submit = button("", true, this::chooseDraftAccount);
         var checks = new ArrayList<CheckBox>();
+        // 转账要同时指定转出与转入两个账户，只能单独点开确认，不参与统一入账。
+        var selectable = rows.stream().filter(entry -> !entry.transfer()).map(Entry::id).toList();
         Runnable update = () -> {
-            all.setChecked(selectedDrafts.size() == rows.size());
+            all.setChecked(!selectable.isEmpty() && selectedDrafts.size() == selectable.size());
             submit.setText("统一入账（" + selectedDrafts.size() + "）");
             submit.setEnabled(!selectedDrafts.isEmpty());
         };
@@ -768,6 +854,12 @@ public final class MainActivity extends Activity {
         body.addView(submit, new LayoutParams(-1, dp(48)));
         for (Entry entry : rows) {
             var row = horizontal();
+            if (entry.transfer()) {
+                row.addView(transactionRow(entry), new LayoutParams(0, -2, 1));
+                row.addView(text("单独确认", 12, MUTED, false));
+                body.addView(row);
+                continue;
+            }
             var check = new CheckBox(this);
             check.setMinWidth(dp(48));
             String name = entry.merchant().isBlank() ? sourceLabel(entry.source()) : entry.merchant();
@@ -783,7 +875,7 @@ public final class MainActivity extends Activity {
             body.addView(row);
         }
         all.setOnClickListener(view -> {
-            if (all.isChecked()) selectedDrafts.addAll(visible); else selectedDrafts.clear();
+            if (all.isChecked()) selectedDrafts.addAll(selectable); else selectedDrafts.clear();
             checks.forEach(check -> check.setChecked(all.isChecked()));
             update.run();
         });
@@ -791,34 +883,42 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseDraftAccount() {
+        var ids = List.copyOf(selectedDrafts);
+        if (!store.accountManagementEnabled()) {
+            postDrafts(ids, 0);
+            return;
+        }
         var accounts = store.accounts();
         if (accounts.isEmpty()) {
             toast("请先在账户页创建一个账户");
             return;
         }
-        var ids = List.copyOf(selectedDrafts);
         String[] names = accounts.stream().map(Account::name).toArray(String[]::new);
         var dialog = new Builder(this).setTitle("选择 " + ids.size() + " 笔账单的入账账户")
                 .setSingleChoiceItems(names, -1, (picker, index) ->
                         ((AlertDialog) picker).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true))
                 .setNegativeButton("取消", null).setPositiveButton("确认入账", (picker, which) -> {
                     int index = ((AlertDialog) picker).getListView().getCheckedItemPosition();
-                    if (index < 0 || !store.postDrafts(ids, accounts.get(index).id())) {
-                        toast("未入账，请确认账单仍待确认且退款已有原单");
-                        render();
-                        return;
-                    }
-                    for (long id : ids) {
-                        var entry = store.entry(id);
-                        if (entry != null && !entry.refund()) Cloud.enrich(this, id);
-                    }
-                    selectedDrafts.clear();
-                    selectingDrafts = false;
-                    render();
-                    toast("已入账 " + ids.size() + " 笔");
+                    if (index >= 0) postDrafts(ids, accounts.get(index).id());
                 }).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+    }
+
+    private void postDrafts(List<Long> ids, long account) {
+        if (!store.postDrafts(ids, account)) {
+            toast("未入账，请核对待确认账单和账户");
+            render();
+            return;
+        }
+        for (long id : ids) {
+            var entry = store.entry(id);
+            if (entry != null && !entry.refund()) Cloud.enrich(this, id);
+        }
+        selectedDrafts.clear();
+        selectingDrafts = false;
+        render();
+        toast("已入账 " + ids.size() + " 笔");
     }
 
     private void history() {
@@ -840,8 +940,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout filters = horizontal();
         filters.setPadding(0, dp(8), 0, dp(8));
-        String[] labels = {"全部", "收入", "支出"};
-        int[] directions = {0, 1, -1};
+        String[] labels = {"全部", "收入", "支出", "转账"};
+        int[] directions = {0, 1, -1, Ledger.TRANSFER_FILTER};
         Button[] chips = new Button[labels.length];
         for (int i = 0; i < labels.length; i++) {
             int direction = directions[i];
@@ -879,6 +979,22 @@ public final class MainActivity extends Activity {
         var pill = new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x183e4e9e),
                 shape(selected ? 0xffdfe4ff : 0xffeff1fa, 22), null);
         button.setBackground(pill);
+    }
+
+    /** 转账行要显示两边的账户名，逐行查库太贵，重绘时先缓存一份。 */
+    private final java.util.HashMap<Long, String> accountNames = new java.util.HashMap<>();
+
+    private String accountLabel(long id) {
+        String name = accountNames.get(id);
+        return name == null ? "未分配账户" : name;
+    }
+
+    /** 转账显示「零钱 → 招商银行(8639)」：转入账户已归属时用账户名，否则用页面上的银行名。 */
+    private String transferRoute(Entry entry) {
+        String from = entry.payment().isBlank() ? accountLabel(entry.account()) : entry.payment();
+        String to = entry.transferTo() != 0 ? accountLabel(entry.transferTo())
+                : entry.bank().isBlank() ? "未分配账户" : entry.bank();
+        return from + " → " + to;
     }
 
     private void updateHistory() {
@@ -919,6 +1035,17 @@ public final class MainActivity extends Activity {
         return transactionRow(entry, null, null);
     }
 
+    /** 识别当时留下的无障碍节点快照，直接放进剪贴板，方便回看当时的金额与优惠行。 */
+    private void copyNodeDump(Entry entry) {
+        String dump = store.nodeDump(entry.id());
+        if (dump.isBlank()) {
+            toast("这笔账单没有保存页面日志");
+            return;
+        }
+        copyMcp("待确认账单页面日志", dump, true);
+        toast("已复制页面日志");
+    }
+
     private View transactionRow(Entry entry, java.time.LocalDate today, String account) {
         LinearLayout card = horizontal();
         card.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -929,12 +1056,13 @@ public final class MainActivity extends Activity {
         params.bottomMargin = dp(5);
         card.setLayoutParams(params);
         boolean home = today != null;
-        int color = entry.refund() ? MUTED : entry.direction() > 0 ? POSITIVE : 0xffad4237;
-        String category = entry.refund() ? "退款" : Categories.label(entry.category(), entry.direction());
-        int categoryIcon = entry.refund() ? R.drawable.ui_refund
+        boolean transfer = entry.transfer();
+        int color = transfer ? NAVY : entry.direction() > 0 ? POSITIVE : 0xffad4237;
+        String category = Categories.label(entry.category(), entry.direction());
+        int categoryIcon = transfer ? R.drawable.ui_reconcile
                 : LedgerIcons.category(Categories.visibleId(entry.category(), entry.direction()));
         var categoryBadge = badge(categoryIcon, 36, 19);
-        categoryBadge.setBackground(shape(entry.refund() ? 0xffedf0fb
+        categoryBadge.setBackground(shape(transfer ? 0xffe8ebf7
                 : entry.direction() > 0 ? 0xffe5f4ed : 0xfffbece8, 18));
         ((android.widget.ImageView) categoryBadge.getChildAt(0)).setImageTintList(ColorStateList.valueOf(color));
         card.addView(categoryBadge);
@@ -943,7 +1071,7 @@ public final class MainActivity extends Activity {
         copy.setPadding(dp(9), 0, dp(8), 0);
         LinearLayout first = horizontal();
         first.addView(shortLabel(category, 15, INK, true));
-        String tag = Categories.BALANCE_ONLY.equals(entry.category()) ? "不计入收支"
+        String tag = Categories.BALANCE_ONLY.equals(entry.category()) || transfer ? "不计入收支"
                 : Categories.RECONCILIATION.equals(entry.category()) ? "计入收支" : "#" + sourceLabel(entry.source());
         var tagText = shortLabel(tag, 11, ACCENT, false);
         tagText.setPadding(dp(6), 0, 0, 0);
@@ -969,11 +1097,13 @@ public final class MainActivity extends Activity {
         card.addView(copy, new LayoutParams(0, -2, 1));
 
         LinearLayout amounts = column(0);
-        var amount = shortLabel(BillService.signed(entry.cents(), entry.direction()), 15, color, true);
+        var amount = shortLabel(transfer ? "¥" + money(entry.cents())
+                : BillService.signed(entry.cents(), entry.direction()), 15, color, true);
         amount.setFontFeatureSettings("tnum");
         amount.setGravity(android.view.Gravity.END);
         amounts.addView(amount, new LayoutParams(-1, -2));
-        String detail = home ? account == null ? displayPayment(entry) : account : time;
+        String detail = transfer ? transferRoute(entry)
+                : home ? account == null ? displayPayment(entry) : account : time;
         var subtitle = shortLabel(detail, 12, MUTED, false);
         subtitle.setGravity(android.view.Gravity.END);
         if (home) subtitle.setMaxWidth(dp(100));
@@ -992,13 +1122,82 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** 转账的编辑页：说明和金额之外，同时指定转出与转入账户。 */
+    private void editTransfer(Entry entry) {
+        LinearLayout form = column(20);
+        addDetailLine(form, LedgerIcons.source(entry.source()), "来源 · " + sourceLabel(entry.source()));
+        addDetailLine(form, R.drawable.ui_reconcile, "转账 · " + transferRoute(entry));
+        if (!store.nodeDump(entry.id()).isBlank()) {
+            form.addView(button("复制页面日志", false, () -> copyNodeDump(entry)));
+        }
+        EditText merchant = input(form, "说明", entry.merchant(), InputType.TYPE_CLASS_TEXT, 80);
+        EditText amount = input(form, "金额（元）", decimal(entry.cents()),
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 13);
+        boolean manageAccounts = store.accountManagementEnabled();
+        List<Account> accounts = manageAccounts ? store.accounts() : List.of();
+        Spinner fromSelection = manageAccounts ? accountSpinner(form, accounts, "转出账户") : null;
+        Spinner toSelection = manageAccounts ? accountSpinner(form, accounts, "转入账户") : null;
+        selectAccount(fromSelection, accounts, entry.account());
+        selectAccount(toSelection, accounts, entry.transferTo());
+        if (manageAccounts) {
+            form.addView(text("转账只改变两个账户的余额，不计入收入与支出；服务费等手续费另记一笔支出。",
+                    12, MUTED, false));
+        }
+        var alert = new Builder(this)
+                .setTitle("转账")
+                .setView(scroll(form))
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .setNeutralButton("移除", (ignored, which) -> new Builder(this)
+                        .setMessage("移除这笔转账？两个账户的余额都会随之调整。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("移除", (confirm, action) -> {
+                            store.remove(entry.id());
+                            render();
+                        }).show())
+                .create();
+        alert.setOnShowListener(ignored -> alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            long cents = Bill.amountCents(value(amount));
+            if (cents <= 0L) {
+                amount.setError("请输入大于零的金额");
+                return;
+            }
+            long from = fromSelection == null ? entry.account() : accountAt(accounts, fromSelection);
+            long to = toSelection == null ? entry.transferTo() : accountAt(accounts, toSelection);
+            if (fromSelection != null && (from == 0 || to == 0)) {
+                toast("请选择转出和转入账户");
+                return;
+            }
+            if (from != 0 && from == to) {
+                toast("转出和转入不能是同一个账户");
+                return;
+            }
+            if (store.saveTransfer(entry, value(merchant), cents, from, to)) {
+                alert.dismiss();
+                render();
+            } else {
+                toast("转账已变更或账户不完整，请重新打开");
+                alert.dismiss();
+                render();
+            }
+        }));
+        alert.show();
+    }
+
     private void edit(Entry entry) {
+        if (entry.transfer()) {
+            editTransfer(entry);
+            return;
+        }
         int direction = entry.direction();
         LinearLayout form = column(20);
         if (entry != null) {
             addDetailLine(form, LedgerIcons.source(entry.source()), "来源 · " + sourceLabel(entry.source()));
             int tender = LedgerIcons.payment(entry.bank() + " " + entry.payment(), entry.source());
             addDetailLine(form, tender == 0 ? R.drawable.ui_wallet : tender, "支付方式 · " + displayPayment(entry));
+            if (!store.nodeDump(entry.id()).isBlank()) {
+                form.addView(button("复制页面日志", false, () -> copyNodeDump(entry)));
+            }
         }
 
         EditText merchant = input(form, "商家或说明", entry.merchant(), InputType.TYPE_CLASS_TEXT, 80);
@@ -1010,12 +1209,10 @@ public final class MainActivity extends Activity {
         Spinner selection = spinner(form, "分类", new ArrayList<>(categories.values()));
         selection.setSelection(adjustment ? 0 : ids.indexOf(Categories.visibleId(entry.category(), direction)));
 
-        List<Account> accounts = store.accounts();
-        ArrayList<String> names = new ArrayList<>();
-        names.add("未分配账户");
-        accounts.forEach(account -> names.add(account.name()));
-        Spinner accountSelection = spinner(form, "账户", names);
-        if (entry != null) {
+        boolean manageAccounts = store.accountManagementEnabled();
+        List<Account> accounts = manageAccounts ? store.accounts() : List.of();
+        Spinner accountSelection = manageAccounts ? accountSpinner(form, accounts) : null;
+        if (accountSelection != null) {
             for (int i = 0; i < accounts.size(); i++) {
                 if (accounts.get(i).id() == entry.account()) {
                     accountSelection.setSelection(i + 1);
@@ -1024,14 +1221,9 @@ public final class MainActivity extends Activity {
         }
 
         CheckBox remember = new CheckBox(this);
-        boolean refund = entry.refund();
-        if (refund) {
+        if (adjustment) {
             selection.setEnabled(false);
-            remember.setEnabled(false);
-            form.addView(text("退款会冲减原支出。请先保存对应的微信原单。", 14, MUTED, false));
-        } else if (adjustment) {
-            selection.setEnabled(false);
-            accountSelection.setEnabled(false);
+            if (accountSelection != null) accountSelection.setEnabled(false);
             form.addView(text(Categories.BALANCE_ONLY.equals(entry.category())
                     ? "仅调整账户余额 · 不计入收支" : "差额已计入收支", 14, MUTED, false));
         } else {
@@ -1039,7 +1231,7 @@ public final class MainActivity extends Activity {
         }
 
         CheckBox learnAccount = new CheckBox(this);
-        if (!refund && !adjustment && !accounts.isEmpty()) {
+        if (!adjustment && !accounts.isEmpty()) {
             boolean unknownTender = entry.payment().isBlank();
             learnAccount.setText(unknownTender ? "记住该商家，下次自动分配到此账户"
                     : "记住该支付方式，下次自动分配到此账户");
@@ -1059,7 +1251,7 @@ public final class MainActivity extends Activity {
         }
 
         Builder dialog = new Builder(this)
-            .setTitle(adjustment ? "平账" : refund ? "退款" : (direction < 0 ? "支出" : "收入"))
+            .setTitle(adjustment ? "平账" : (direction < 0 ? "支出" : "收入"))
             .setView(scroll(form))
             .setNegativeButton("取消", null)
             .setPositiveButton("保存", null);
@@ -1084,8 +1276,9 @@ public final class MainActivity extends Activity {
             if (cents <= 0L) {
                 amount.setError("请输入大于零的金额");
             } else {
-                int accountIndex = accountSelection.getSelectedItemPosition();
-                long account = accountIndex == 0 ? 0L : accounts.get(accountIndex - 1).id();
+                int accountIndex = accountSelection == null ? 0 : accountSelection.getSelectedItemPosition();
+                long account = accountSelection == null ? entry.account()
+                        : accountIndex <= 0 ? 0L : accounts.get(accountIndex - 1).id();
                 String category = ids.get(selection.getSelectedItemPosition());
                 String method = value(payment).replaceAll("\\d{5,}", "••••");
                 Entry target = store.entry(entry.id());
@@ -1098,7 +1291,7 @@ public final class MainActivity extends Activity {
                     alert.dismiss();
                     render();
                 } else {
-                    toast(refund ? "请核对原单及剩余可退款金额" : "记录已变更或金额低于已退款金额");
+                    toast("记录已变更，请重新打开");
                     alert.dismiss();
                     render();
                 }
@@ -1127,7 +1320,7 @@ public final class MainActivity extends Activity {
 
     private void accounts() {
         List<Account> accounts = store.accounts();
-        long total = accounts.stream().mapToLong(Account::balance).sum();
+        long total = accounts.stream().filter(Account::includeTotal).mapToLong(Account::balance).sum();
         var balance = panel();
         balance.setBackground(shape(NAVY, 22));
         balance.addView(text("账户总余额", 14, 0xffdce0ff, true));
@@ -1183,7 +1376,7 @@ public final class MainActivity extends Activity {
         var current = horizontal();
         var amount = text("¥" + money(account.balance()), 29, NAVY, true);
         current.addView(amount, new LayoutParams(0, -2, 1));
-        current.addView(action("调整余额", () -> editBalance(account)));
+        if (!account.pluginBalance()) current.addView(action("调整余额", () -> editBalance(account)));
         card.addView(current);
         body.addView(card);
 
@@ -1192,7 +1385,11 @@ public final class MainActivity extends Activity {
         long outgoing = 0;
         for (Entry entry : rows) {
             if (Categories.BALANCE_ONLY.equals(entry.category())) continue;
-            if (entry.direction() > 0) incoming += entry.cents();
+            // 同一条转账记录在转出账户算流出、在转入账户算流入。
+            if (entry.transfer()) {
+                if (entry.account() == account.id()) outgoing += entry.cents();
+                else incoming += entry.cents();
+            } else if (entry.direction() > 0) incoming += entry.cents();
             else outgoing += entry.cents();
         }
         card.addView(statLine("累计流入", "¥" + money(incoming)));
@@ -1234,6 +1431,10 @@ public final class MainActivity extends Activity {
         var payment = input(form, "支付方式别名（可空）", account == null ? "" : account.matchPayment(), InputType.TYPE_CLASS_TEXT, 320);
         form.addView(text("可填多个，用顿号或逗号分隔，例如：亲属卡、亲情卡。银行、储蓄卡、尾号等通用词会被忽略，"
                 + "填「网商」即可匹配网商银行储蓄卡(6627)；两个账户都能匹配时留空。", 14, MUTED, false));
+        var include = new Switch(this);
+        include.setText("计入账户总余额");
+        include.setChecked(account == null || account.includeTotal());
+        form.addView(include);
         var dialog = new Builder(this).setTitle(account == null ? "新建账户" : "编辑账户").setView(form)
                 .setNegativeButton("取消", null).setPositiveButton("保存", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -1241,7 +1442,7 @@ public final class MainActivity extends Activity {
             if (value(name).isEmpty()) name.setError("请输入名称");
             else if (cents == null) opening.setError("请输入有效余额");
             else if (!store.saveAccount(account == null ? 0 : account.id(), value(name), cents,
-                    value(payment).replaceAll("\\d{5,}", "••••"))) name.setError("名称已存在");
+                    value(payment).replaceAll("\\d{5,}", "••••"), include.isChecked())) name.setError("名称已存在");
             else {
                 dialog.dismiss();
                 render();
@@ -1266,12 +1467,216 @@ public final class MainActivity extends Activity {
         return false;
     }
 
+    private static final int IMPORT_PLUGIN = 19;
+
+    private void pluginManager() {
+        var campus = pluginSwitch(panel(), "iSicnu 一卡通", "同步流水和余额", Plugins.CAMPUS);
+        campus.setOnCheckedChangeListener((view, checked) -> Plugins.enableCampus(this, checked));
+        for (var plugin : Plugins.installed(this)) {
+            var card = panel();
+            var enabled = pluginSwitch(card, plugin.name(), Plugins.status(this, plugin.id()), plugin.id());
+            card.setFocusable(true);
+            card.setOnClickListener(view -> editPlugin(plugin, enabled.isChecked()));
+            ripple(card);
+            enabled.setOnClickListener(view -> {
+                boolean checked = enabled.isChecked();
+                try {
+                    Plugins.configure(this, plugin, checked, "", Plugins.schedule(this, plugin.id()));
+                } catch (Exception error) {
+                    enabled.setChecked(!checked);
+                    if (error instanceof IllegalArgumentException) {
+                        toast(error.getMessage());
+                        if (checked && plugin.bearer()) editPlugin(plugin, true);
+                    } else {
+                        toast("无法保存插件设置");
+                    }
+                }
+            });
+        }
+    }
+
+    private Switch pluginSwitch(LinearLayout card, String name, String detail, String id) {
+        var head = horizontal();
+        head.addView(text(name, 16, INK, true), new LayoutParams(0, -2, 1));
+        var enabled = new Switch(this);
+        enabled.setMinHeight(dp(48));
+        enabled.setContentDescription("启用 " + name);
+        enabled.setChecked(Plugins.enabled(this, id));
+        head.addView(enabled);
+        card.addView(head);
+        card.addView(text(detail, 13, MUTED, false));
+        body.addView(card);
+        return enabled;
+    }
+
+    private void editPlugin(Plugins.Plugin plugin, boolean enabled) {
+        var form = column(20);
+        var active = new Switch(this);
+        active.setText("启用插件");
+        active.setChecked(enabled);
+        form.addView(active);
+        form.addView(text(plugin.http() ? plugin.url().toString() : plugin.packageName(), 14, MUTED, false));
+        form.addView(text(Plugins.status(this, plugin.id()), 14, MUTED, false));
+        var key = plugin.bearer() ? input(form, "API Key（留空沿用已保存密钥）", "",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 512) : null;
+        var times = plugin.http() ? input(form, "结算时间，如 00:00,12:00（留空只手动刷新）",
+                Plugins.schedule(this, plugin.id()), InputType.TYPE_CLASS_TEXT, 120) : null;
+        var builder = new Builder(this).setTitle(plugin.name()).setView(form)
+                .setPositiveButton("保存", null).setNegativeButton("取消", null);
+        if (plugin.http()) builder.setNeutralButton("保存并刷新", null);
+        var dialog = builder.create();
+        dialog.setOnShowListener(ignored -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v ->
+                    savePlugin(dialog, plugin, active.isChecked(), key, times, false));
+            if (plugin.http()) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
+                    savePlugin(dialog, plugin, active.isChecked(), key, times, true));
+        });
+        dialog.show();
+    }
+
+    private void savePlugin(AlertDialog dialog, Plugins.Plugin plugin, boolean active, EditText key, EditText times,
+                            boolean refresh) {
+        try {
+            Plugins.configure(this, plugin, active || refresh, key == null ? "" : value(key), times == null ? "" : value(times));
+        } catch (IllegalArgumentException error) {
+            toast(error.getMessage());
+            return;
+        } catch (Exception error) {
+            toast("无法保存插件设置");
+            return;
+        }
+        dialog.dismiss();
+        render();
+        if (!refresh) return;
+        var progress = new Builder(this).setMessage("正在查询余额…").setCancelable(false).show();
+        var context = getApplicationContext();
+        Cloud.TESTS.execute(() -> {
+            String status = Plugins.refresh(context, plugin, false);
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                progress.dismiss();
+                toast(status);
+                render();
+                editPlugin(plugin, Plugins.enabled(this, plugin.id()));
+            });
+        });
+    }
+
+    private void importPlugin(android.net.Uri uri) {
+        try (var in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("无法读取文件");
+            byte[] bytes = in.readNBytes(Plugins.MAX_FILE + 1);
+            Plugins.require(bytes.length <= Plugins.MAX_FILE, "插件文件超过 32 KiB");
+            String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+            var plugin = Plugins.parse(json);
+            String target = plugin.http() ? plugin.url().toString()
+                    : plugin.packageName() + "\n" + java.util.HexFormat.of().formatHex(plugin.certificate());
+            new Builder(this).setTitle("安装 " + plugin.name()).setMessage(target)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("安装", (d, w) -> {
+                        try {
+                            Plugins.install(this, plugin, json);
+                            render();
+                            editPlugin(plugin, Plugins.enabled(this, plugin.id()));
+                        } catch (IllegalArgumentException error) {
+                            toast(error.getMessage());
+                        } catch (Exception error) {
+                            toast("无法安装插件");
+                        }
+                    }).show();
+        } catch (Exception error) {
+            toast("无效的插件 JSON");
+        }
+    }
+
+    private LinearLayout settingsGroup(String title) {
+        var group = panel();
+        var heading = text(title, 18, INK, true);
+        heading.setAccessibilityHeading(true);
+        group.addView(heading);
+        body.addView(group);
+        return group;
+    }
+
+    private String ruleDate(long millis) {
+        if (millis == 0) return "暂无记录";
+        return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+                .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochMilli(millis));
+    }
+
+    private void recognitionRules() {
+        var rules = Rules.current;
+        var prefs = Cloud.prefs(this);
+        var cache = RuleSync.cache(this);
+        if (rules.sources.isEmpty()) {
+            var empty = settingsGroup("尚未下载规则");
+            empty.addView(text("首次使用需联网同步。同步成功后即可开启各应用的识别，断网时仍可使用已下载的规则。",14,MUTED,false));
+        } else {
+            var release = rules.releases.get(0);
+            var info = settingsGroup("当前版本  " + rules.version);
+            info.addView(text("发布于 " + ruleDate(release.published().toEpochMilli())
+                    + "  ·  引擎 " + Rules.ENGINE, 13, MUTED, false));
+            info.addView(text(release.changes(), 15, INK, false));
+            info.addView(action("更新记录", () -> {
+                var log = new StringBuilder();
+                for (var item : rules.releases) {
+                    log.append(item.version()).append("  ·  ").append(ruleDate(item.published().toEpochMilli()))
+                            .append("\n").append(item.changes()).append("\n\n");
+                }
+                new Builder(this).setTitle("规则更新记录").setMessage(log.toString().strip())
+                        .setPositiveButton("关闭",null).show();
+            }));
+
+            var sources = settingsGroup("识别来源");
+            for (var source : rules.sources.values()) {
+                settingSwitch(sources, source.key(), source.name() + "账单（" + source.rules().size() + " 条）",
+                        source.defaultEnabled());
+                if (source.pkg().equals(Bill.WECHAT) && prefs.getBoolean("wechat_empty",false))
+                    sources.addView(text(BillService.WECHAT_EMPTY,13,MUTED,false));
+                if (!source.defaultEnabled()) sources.addView(text(source.pkg(),13,MUTED,false));
+            }
+            sources.addView(text("仅影响无障碍账单读取。新增应用默认关闭。",13,MUTED,false));
+
+        }
+
+        var sync = settingsGroup("规则同步");
+        Switch auto = toggle(sync, "自动同步", prefs.getBoolean(RuleSync.AUTO,true));
+        auto.setOnCheckedChangeListener((button,enabled) -> {
+            prefs.edit().putBoolean(RuleSync.AUTO,enabled).apply();
+            RuleSync.schedule(this);
+            if (enabled) RuleSync.start(this,false,null);
+            render();
+        });
+        sync.addView(text("约每 6 小时从 GitHub 检查一次，失败时通过 jsDelivr 重试。同步不上传账单。",13,MUTED,false));
+        sync.addView(text("上次检查  " + ruleDate(cache.getLong("checked",0))
+                + "\n上次同步  " + ruleDate(cache.getLong("synced",0)),14,INK,false));
+        sync.addView(text(cache.getString("result","等待首次同步"),13,MUTED,false));
+        boolean busy = RuleSync.busy.get();
+        var check = action(busy ? "正在同步…" : "立即同步", () -> {
+            RuleSync.start(this,true,null);
+            render();
+        });
+        check.setEnabled(!busy);
+        sync.addView(check);
+        String previous = cache.getString("previousVersion","");
+        if (!previous.isEmpty() && !busy && Rules.compare(previous,rules.version)<0) {
+            sync.addView(action("回退至 " + previous, () ->
+                    new Builder(this).setTitle("回退识别规则")
+                            .setMessage("回退后会关闭自动同步。已记录的账单保持不变。")
+                            .setNegativeButton("取消",null)
+                            .setPositiveButton("回退",(dialog,which) -> {
+                                if (!RuleSync.rollback(this)) toast("暂时无法回退，请稍后重试");
+                                render();
+                            }).show()));
+        }
+    }
+
     private void settings() {
-        SharedPreferences preferences = Cloud.prefs(this);
-        body.addView(text("自动记账", 21, INK, true));
+        var preferences = Cloud.prefs(this);
+        var captureGroup = settingsGroup("自动记账");
         boolean captureRequested = preferences.getBoolean("capture", false);
-        Switch capture = toggle("读取已打开的账单", serviceEnabled && captureRequested);
-        body.addView(text(serviceEnabled ? "系统无障碍服务已开启" : "系统无障碍服务已关闭，自动记账不可用", 14, MUTED, false));
+        Switch capture = toggle(captureGroup, "读取已打开的账单", serviceEnabled && captureRequested);
+        if (!serviceEnabled) captureGroup.addView(text("未授予无障碍权限", 13, MUTED, false));
         capture.setOnClickListener(view -> {
             if (!capture.isChecked()) {
                 preferences.edit().putBoolean("capture", false).apply();
@@ -1295,19 +1700,23 @@ public final class MainActivity extends Activity {
                         .show();
             }
         });
-        settingSwitch(Bill.WECHAT, "微信账单", true);
-        body.addView(text("微信识别诊断：" + preferences.getString("wechat_diagnostic", "尚未收到微信页面事件"),
-                14, MUTED, false));
-        settingSwitch(Bill.ALIPAY, "支付宝账单", true);
-        body.addView(text("支付宝识别诊断：" + Cloud.prefs(this).getString("alipay_diagnostic", "尚未收到支付宝页面事件"),
-                14, MUTED, false));
-        settingSwitch("history", "打开旧账单时自动入账", false);
-        body.addView(text("开启后，打开尚未记录的微信或支付宝旧账单详情，有单号即可自动入账。关闭时，超出最近 5 分钟的旧账单通常进入待确认。", 13, MUTED, false));
-        settingSwitch("live", "尝试显示 Android 16 实时更新", false);
-        body.addView(button("系统无障碍设置", false, () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        body.addView(text("通知监听", 21, INK, true));
+        captureGroup.addView(action("识别规则", () -> navigate(10)));
+        Switch indicator = toggle(captureGroup, "后台运行指示条",
+                Settings.canDrawOverlays(this) && preferences.getBoolean(PageInspector.INDICATOR, false));
+        indicator.setOnClickListener(view -> {
+            boolean enabled = indicator.isChecked();
+            preferences.edit().putBoolean(PageInspector.INDICATOR, enabled).apply();
+            if (enabled && !Settings.canDrawOverlays(this)) {
+                indicator.setChecked(false);
+                openOverlaySettings();
+            }
+        });
+        captureGroup.addView(text("若切到微信后记账延迟，可开启屏幕右侧的绿色指示条，减少系统冻结。暂停读取时自动隐藏。", 13, MUTED, false));
+        captureGroup.addView(action("系统无障碍设置", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+
+        var notifyGroup = settingsGroup("通知监听");
         boolean notifyAccess = notifyServiceEnabled();
-        Switch notify = toggle("读取应用通知", preferences.getBoolean("notify", false) && notifyAccess);
+        Switch notify = toggle(notifyGroup, "读取应用通知", preferences.getBoolean("notify", false) && notifyAccess);
         notify.setOnClickListener(view -> {
             if (!notify.isChecked()) {
                 preferences.edit().putBoolean("notify", false).apply();
@@ -1327,19 +1736,72 @@ public final class MainActivity extends Activity {
                     })
                     .show();
         });
-        body.addView(text(notifyAccess ? "系统通知使用权已开启" : "系统通知使用权未开启，自动扣款通知不会被读取",
-                14, MUTED, false));
-        body.addView(button("管理通知规则（" + store.notifyRules().size() + " 条）", false, () -> navigate(8)));
-        body.addView(button("开启或管理记账通知", false, () -> {
+        if (!notifyAccess) notifyGroup.addView(text("未授予通知使用权", 13, MUTED, false));
+        notifyGroup.addView(action("通知规则（" + store.notifyRules().size() + " 条）", () -> navigate(8)));
+        notifyGroup.addView(action("记账通知设置", () -> {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
             } else {
                 startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
             }
         }));
-        body.addView(text("页面调试", 21, INK, true));
+
+        var bookkeeping = settingsGroup("账本");
+        var manageAccounts = toggle(bookkeeping, "账户管理", store.accountManagementEnabled());
+        manageAccounts.setOnCheckedChangeListener((view, enabled) -> {
+            store.setAccountManagementEnabled(enabled);
+            root.removeViewAt(root.getChildCount() - 1);
+            addNavigation();
+        });
+
+        var backup = settingsGroup("备份与恢复");
+        boolean backupReady = preferences.contains(DailyBackup.FOLDER);
+        String savedDate = preferences.getString(DailyBackup.LAST_DATE, "");
+        if (backupReady) backup.addView(text(savedDate.isEmpty() ? "备份目录 · Documents/AI记账"
+                : "最近备份 · " + savedDate, 13, MUTED, false));
+        backup.addView(action(backupReady ? "重新设置自动备份" : "启用每日自动备份", this::chooseBackupDirectory));
+        backup.addView(action("导出加密备份", () -> backupPassword(true, null)));
+        backup.addView(action("从文件恢复", () -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE), 3)));
+
+        var extensions = settingsGroup("AI 与插件");
+        extensions.addView(action("AI 服务商 · " + Cloud.label(this, Cloud.active(this)), () -> {
+            String[] providers = java.util.Arrays.stream(Cloud.PROVIDERS).map(Cloud.Provider::label).toArray(String[]::new);
+            new Builder(this).setTitle("AI 分类与支付方式").setItems(providers, (dialog, which) -> configure(which))
+                    .setNegativeButton("取消", null).show();
+        }));
+        int provider = Cloud.active(this);
+        extensions.addView(text(provider < 0 ? "启用后在此显示 AI 分类的 Token 与费用估算"
+                : tokenUsageText(provider), 13, MUTED, false));
+        extensions.addView(action("插件管理", () -> navigate(9)));
+
+        var connection = settingsGroup("局域网 MCP");
+        if (mcp == null) {
+            connection.addView(text("请使用可信 Wi-Fi", 13, MUTED, false));
+            connection.addView(action("开启 MCP", this::startMcp));
+        } else {
+            connection.addView(text(mcp.url(), 15, INK, false));
+            connection.addView(text("请保持应用在前台 · 会话有效期 15 分钟", 14, MUTED, false));
+            connection.addView(action("复制连接指引", () -> {
+                if (mcp != null) {
+                    copyMcp("AI 记账连接指引", mcpGuide(mcp.url(), mcpLink), false);
+                }
+            }));
+            connection.addView(action("复制临时令牌", () -> {
+                if (mcp != null) {
+                    copyMcp("AI 记账临时令牌", mcp.token(), true);
+                }
+            }));
+            connection.addView(action("关闭 MCP", () -> {
+                stopMcp();
+                render();
+            }));
+        }
+
+        var advanced = settingsGroup("高级与诊断");
+        settingSwitch(advanced, "live", "Android 16 实时更新", false);
         boolean overlayGranted = Settings.canDrawOverlays(this);
-        Switch debug = toggle("悬浮窗调试",
+        Switch debug = toggle(advanced, "悬浮窗调试",
                 serviceEnabled && overlayGranted && preferences.getBoolean(PageInspector.ENABLED, false));
         debug.setOnClickListener(view -> {
             boolean requested = debug.isChecked();
@@ -1351,68 +1813,17 @@ public final class MainActivity extends Activity {
             if (!granted) openOverlaySettings();
             else if (!serviceEnabled) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         });
-        if (!overlayGranted) {
-            body.addView(text("请先允许「在其他应用上层显示」。", 14, MUTED, false));
-            body.addView(button("授权悬浮窗", false, this::openOverlaySettings));
-        } else if (!serviceEnabled) {
-            body.addView(text("悬浮窗权限已授权，请开启系统无障碍服务。", 14, MUTED, false));
-        }
-        body.addView(text("AI 分类与支付方式", 21, INK, true));
-        int active = Cloud.active(this);
-        body.addView(text(Cloud.label(this, active), 15, MUTED, false));
+        advanced.addView(action("账单识别诊断", () -> new Builder(this).setTitle("账单识别诊断")
+                .setMessage("微信 · " + (preferences.getBoolean("wechat_empty", false)
+                        ? preferences.getString("wechat_empty_detail", "上次微信页面为空，请重新打开账单详情")
+                        : preferences.getString("wechat_diagnostic", "尚未收到页面事件"))
+                        + "\n微信上次识别成功 · " + preferences.getString("wechat_last_match", "暂无记录")
+                        + "\n支付宝 · " + preferences.getString("alipay_diagnostic", "尚未收到页面事件"))
+                .setPositiveButton("关闭", null).show()));
 
-        for (int i = 0; i < Cloud.PROVIDERS.length; i++) {
-            int provider = i;
-            body.addView(button(Cloud.PROVIDERS[i].label(), active == i, () -> configure(provider)));
-        }
-
-        body.addView(text("局域网 MCP", 21, INK, true));
-        if (mcp == null) {
-            body.addView(text("手机与电脑连接同一可信 Wi-Fi。开启后可在电脑上查询账单汇总。", 14, MUTED, false));
-            body.addView(button("开启 MCP", false, this::startMcp));
-        } else {
-            body.addView(text(mcp.url(), 15, INK, false));
-            body.addView(text("本机网卡 " + mcpLink + "，电脑的 IPv4 需在同一网段（前三段相同）。", 14, MUTED, false));
-            body.addView(text("使用期间请保持应用在前台。会话在 15 分钟后关闭。", 14, MUTED, false));
-            body.addView(button("复制连接指引和提问示例", true, () -> {
-                if (mcp != null) {
-                    copyMcp("AI 记账连接指引", mcpGuide(mcp.url(), mcpLink), false);
-                }
-            }));
-            body.addView(button("复制临时令牌", false, () -> {
-                if (mcp != null) {
-                    copyMcp("AI 记账临时令牌", mcp.token(), true);
-                }
-            }));
-            body.addView(button("关闭 MCP", false, () -> {
-                stopMcp();
-                render();
-            }));
-        }
-
-        body.addView(text("备份与恢复", 21, INK, true));
-        var backupPrefs = Cloud.prefs(this);
-        boolean backupReady = backupPrefs.contains(DailyBackup.FOLDER);
-        String savedDate = backupPrefs.getString(DailyBackup.LAST_DATE, "");
-        body.addView(text(!backupReady ? "自动备份未启用"
-                : savedDate.isEmpty() ? "自动备份位置  Documents/AI记账" : "最近自动备份  " + savedDate,
-                14, MUTED, false));
-        body.addView(button(backupReady ? "重新设置自动备份" : "启用每日自动备份", false, this::chooseBackupDirectory));
-        body.addView(button("导出加密备份", false, () -> backupPassword(true, null)));
-        body
-            .addView(
-                button(
-                    "从文件恢复",
-                    false,
-                    () -> startActivityForResult(
-                        new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE), 3
-                    )
-                )
-            );
-
-        body.addView(text("关于", 21, INK, true));
-        body.addView(text("AI记账 " + installedVersion() + " · 正式版本从 GitHub 发布", 14, MUTED, false));
-        body.addView(button(updateChecking ? "正在检查更新" : "检查更新", false, () -> {
+        var about = settingsGroup("关于");
+        about.addView(text("AI记账 " + installedVersion(), 14, MUTED, false));
+        about.addView(action(updateChecking ? "正在检查更新" : "检查更新", () -> {
             if (!updateChecking) checkUpdates(true);
         }));
     }
@@ -1569,7 +1980,7 @@ public final class MainActivity extends Activity {
 
     /** 通知账单的来源是包名，改成应用名显示。 */
     private String sourceLabel(String source) {
-        if (source.isEmpty() || source.equals(Bill.WECHAT) || source.equals(Bill.ALIPAY)) {
+        if (source.isEmpty() || Rules.current.sources.containsKey(source) || source.equals(Bill.WECHAT) || source.equals(Bill.ALIPAY)) {
             return Bill.label(source);
         }
         try {
@@ -1802,15 +2213,18 @@ public final class MainActivity extends Activity {
                 export AIACCOUNT_MCP_TOKEN
                 codex
 
-                连接后请用 ledger_statistics 查询。例如：统计本月已入账收支，按分类列出净支出与退款，金额用人民币元展示。
+                连接后请用 ledger_statistics 查询。例如：统计本月已入账收支，按分类列出收入与支出，金额用人民币元展示。
                 """.formatted(url, link);
     }
 
     private String tokenUsageText(int provider) {
         var usage = Cloud.tokenUsage(this, provider);
         var numbers = java.text.NumberFormat.getIntegerInstance(java.util.Locale.CHINA);
-        return "本机累计 Token  " + numbers.format(usage.total()) + "\n输入 "
-                + numbers.format(usage.input()) + " · 输出 " + numbers.format(usage.output());
+        String text = "已识别 " + numbers.format(Cloud.orders(this, provider)) + " 笔订单 · 累计 Token "
+                + numbers.format(usage.total()) + "\n输入 " + numbers.format(usage.input())
+                + " · 输出 " + numbers.format(usage.output());
+        if (!Cloud.priced(provider)) return text + "\n未收录该服务商价格，只统计 Token";
+        return text + " · 约 ¥" + Cloud.yuan(Cloud.totalCostMicro(this, provider));
     }
 
     private void configure(int provider) {
@@ -1889,7 +2303,7 @@ public final class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 300);
         address.setHint("接口地址  https://…/v1/chat/completions");
         EditText model = input(form, "模型", Cloud.model(this), InputType.TYPE_CLASS_TEXT, 120);
-        model.setHint("模型  例如 qwen3.6-flash");
+        model.setHint("模型  例如 qwen3.7-flash");
         return new EditText[]{address, model};
     }
 
@@ -1963,6 +2377,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == IMPORT_PLUGIN) {
+            if (result == RESULT_OK && data != null && data.getData() != null) importPlugin(data.getData());
+            return;
+        }
         if (request == 2) {
             char[] key = backupKey;
             backupKey = null;
@@ -2010,19 +2428,42 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void settingSwitch(String key, String label, boolean fallback) {
+    private void settingSwitch(LinearLayout group, String key, String label, boolean fallback) {
         var p = Cloud.prefs(this);
-        Switch control = toggle(label, p.getBoolean(key, fallback));
+        Switch control = toggle(group, label, p.getBoolean(key, fallback));
         control.setOnCheckedChangeListener((button, checked) -> p.edit().putBoolean(key, checked).apply());
     }
 
-    private Switch toggle(String label, boolean enabled) {
+    private Switch toggle(LinearLayout group, String label, boolean enabled) {
         Switch control = new Switch(this);
         control.setText(label);
         control.setMinHeight(dp(48));
         control.setChecked(enabled);
-        body.addView(control);
+        group.addView(control);
         return control;
+    }
+
+    private Spinner accountSpinner(LinearLayout form, List<Account> accounts) {
+        return accountSpinner(form, accounts, "账户");
+    }
+
+    private Spinner accountSpinner(LinearLayout form, List<Account> accounts, String label) {
+        var names = new ArrayList<String>();
+        names.add("未分配账户");
+        accounts.forEach(account -> names.add(account.name()));
+        return spinner(form, label, names);
+    }
+
+    private void selectAccount(Spinner selection, List<Account> accounts, long account) {
+        if (selection == null || account == 0) return;
+        for (int i = 0; i < accounts.size(); i++) {
+            if (accounts.get(i).id() == account) selection.setSelection(i + 1);
+        }
+    }
+
+    private long accountAt(List<Account> accounts, Spinner selection) {
+        int index = selection.getSelectedItemPosition();
+        return index <= 0 || index > accounts.size() ? 0 : accounts.get(index - 1).id();
     }
 
     private Spinner spinner(LinearLayout parent, String label, List<String> items) {
@@ -2110,7 +2551,7 @@ public final class MainActivity extends Activity {
         return frame;
     }
 
-    private View iconAction(int resource, String label, Runnable listener) {
+    private android.widget.ImageButton iconAction(int resource, String label, Runnable listener) {
         var iconButton = new android.widget.ImageButton(this);
         iconButton.setImageResource(resource);
         iconButton.setImageTintList(ColorStateList.valueOf(ACCENT));

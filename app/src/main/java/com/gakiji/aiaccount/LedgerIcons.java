@@ -46,9 +46,11 @@ final class LedgerIcons {
             case "education" -> R.drawable.ui_school;
             case "leisure_travel" -> R.drawable.ui_travel;
             case "gifts", "gift_income" -> R.drawable.ui_gift;
+            case Categories.REFUND -> R.drawable.ui_refund;
             case "earned_income" -> R.drawable.ui_work;
             case "investment_income" -> R.drawable.ui_investment;
             case "other_income" -> R.drawable.ui_cash;
+            case Categories.TRANSFER, Categories.TRANSFER_EXPENSE -> R.drawable.ui_reconcile;
             case Categories.RECONCILIATION, Categories.BALANCE_ONLY -> R.drawable.ui_reconcile;
             default -> R.drawable.ui_receipt;
         };

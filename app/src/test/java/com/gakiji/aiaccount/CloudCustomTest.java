@@ -19,7 +19,7 @@ public class CloudCustomTest {
     }
 
     @Test public void requiresModelName() throws Exception {
-        assertEquals("qwen3.6-flash", Cloud.model(" qwen3.6-flash "));
+        assertEquals("qwen3.7-flash", Cloud.model(" qwen3.7-flash "));
         assertThrows(IOException.class, () -> Cloud.model("   "));
     }
 

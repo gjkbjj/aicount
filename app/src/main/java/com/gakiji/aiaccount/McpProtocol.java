@@ -100,7 +100,7 @@ final class McpProtocol {
                         .put("enum", new JSONArray().put("none").put("day").put("category").put("source")));
         return new JSONObject().put("name", TOOL)
                 .put("description", "按日期区间汇总已入账收支，可按日期、分类、来源应用分组。金额单位为人民币分。"
-                        + "退款按退款发生日冲减支出。区间包含首尾两日，最多366天。")
+                        + "退款按到账日计入收入，退款金额已包含在收入中。区间包含首尾两日，最多366天。")
                 .put("inputSchema", new JSONObject().put("type", "object").put("properties", properties)
                         .put("required", new JSONArray().put("from_date").put("to_date"))
                         .put("additionalProperties", false))

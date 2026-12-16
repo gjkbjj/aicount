@@ -6,23 +6,23 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 record Bill(String source, String order, long cents, int direction, String merchant,
-            String payment, String lastFour, String tradeTime, boolean successPage, String originalOrder) {
+            String payment, String lastFour, String tradeTime, boolean successPage, String fixedCategory,
+            String transferTo, long feeCents) {
     Bill(String source, String order, long cents, int direction, String merchant,
          String payment, String lastFour, String tradeTime, boolean successPage) {
-        this(source, order, cents, direction, merchant, payment, lastFour, tradeTime, successPage, "");
+        this(source, order, cents, direction, merchant, payment, lastFour, tradeTime, successPage, "", "", 0);
     }
 
-    boolean refund() { return !originalOrder.isEmpty(); }
+    boolean refund() { return Categories.REFUND.equals(fixedCategory); }
 
-    String originalFingerprint() { return digest(source + "|" + originalOrder); }
+    /** 自己的账户之间互转：payment 是转出账户，transferTo 是转入账户。 */
+    boolean transfer() { return !transferTo.isEmpty(); }
 
     static final String WECHAT = "com.tencent.mm";
     static final String ALIPAY = "com.eg.android.AlipayGphone";
@@ -30,13 +30,13 @@ record Bill(String source, String order, long cents, int direction, String merch
             "^(?:CNY\\s*)?[¥￥]?\\s*(\\d{1,9}(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*元?$");
     private static final Pattern TAIL = Pattern.compile("(?:尾号\\s*|[（(]\\s*|\\*{2,})(\\d{4})(?!\\d)");
     private static final Pattern CARD = Pattern.compile("(?i)(?:银行卡|储蓄卡|借记卡|信用卡|银行|尾号|\\*{2,}|card|bank)");
-    private static final Pattern SUCCESS = Pattern.compile("^(支付成功|付款成功|交易成功|已支付|收款成功|已收款|已到账)$");
-
     static String label(String source) {
         return switch (source) {
             case WECHAT -> "微信";
             case ALIPAY -> "支付宝";
-            default -> "手动";
+            case CampusSyncProvider.SOURCE -> "一卡通";
+            default -> Rules.current.sources.containsKey(source) ? Rules.current.sources.get(source).name()
+                    : source.startsWith("plugin:") ? "插件" : "手动";
         };
     }
 
@@ -64,48 +64,11 @@ record Bill(String source, String order, long cents, int direction, String merch
     }
 
     private static String englishTerm(String text, boolean alipay) {
-        return switch (text) {
-            case "Current Status", "Transaction Status" -> "当前状态";
-            case "Payment Time", "Payment time", "Transaction Time", "Transaction time",
-                    "Payment Date" -> "支付时间";
-            case "Payment Method", "Payment method", "Payment Type" -> "支付方式";
-            case "Merchant", "Merchant Name", "Merchant name" -> "商户名称";
-            case "Acquirer", "Acquiring Institution" -> "收单机构";
-            case "Products", "Product", "Product Name" -> "商品";
-            case "Item description", "Item Description" -> "商品说明";
-            case "Full name of payee", "Payee full name", "Payee Name" -> "收款方全称";
-            case "Bonus", "Rewards" -> "支付奖励";
-            case "Bill Management" -> "账单管理";
-            case "Transaction Details", "Bill Details", "Bill details" -> "账单详情";
-            case "Transaction Services" -> "交易服务";
-            case "Transaction Order No.", "Transaction Order No" -> "交易单号";
-            case "Merchant Order No.", "Merchant Order No" -> "商户单号";
-            case "Transaction No.", "Transaction Number", "Transaction ID", "Transaction id" ->
-                    alipay ? "交易号" : "交易单号";
-            case "Merchant ID", "Merchant No." -> "商户单号";
-            case "Transaction successful", "Transaction Successful" -> "交易成功";
-            case "Payment successful", "Payment Success", "Payment success" -> "支付成功";
-            case "Payment failed", "Payment Failed", "Payment failure" -> "支付失败";
-            case "Pending payment", "Awaiting payment" -> "待支付";
-            case "Refunded", "Refund successful", "Refund Successful" -> "退款成功";
-            case "Refund in progress", "Refunding" -> "退款中";
-            case "Balance" -> alipay ? "余额" : "零钱";
-            case "Yu'ebao", "Yu E Bao" -> "余额宝";
-            case "Huabei" -> "花呗";
-            default -> null;
-        };
+        var source = Rules.current.sources.get(alipay ? ALIPAY : WECHAT);
+        return source == null ? null : source.english().get(text);
     }
 
-    private static final Pattern ALIPAY_LABEL = Pattern.compile(
-            "(?<![\\p{IsHan}A-Za-z0-9])(账单详情|当前状态|交易状态|订单状态|支付时间|付款时间|收款时间|交易时间|付款方式|支付方式|"
-                    + "到账账户|收款方式|商品说明|收款方全称|商户全称|交易单号|支付宝交易号|订单号|交易号|"
-                    + "实付金额|付款金额|交易金额|收款金额|账单管理|收单机构|清算机构|支付奖励|服务详情)(?:[：:]|(?=\\s|$))");
-    private static final Pattern ALIPAY_DIRECTION_AMOUNT =
-            Pattern.compile("^(支出|收入)[：:]?\\s*([¥￥]?\\s*[0-9,]+(?:[.][0-9]{1,2})?\\s*元?)$");
-    private static final Pattern ALIPAY_SUCCESS = Pattern.compile("(?<![\\p{IsHan}])交易成功(?![\\p{IsHan}])");
-
     static Bill parse(String source, List<String> original) {
-        if (!source.equals(WECHAT) && !source.equals(ALIPAY)) return null;
         boolean english = englishInterface();
         Bill bill = parse(source, original, english);
         // 系统语言是中文而账单页被应用单独设成英文时，页面证据足够才再试一次英文标签。
@@ -135,100 +98,142 @@ record Bill(String source, String order, long cents, int direction, String merch
     }
 
     static Bill parse(String source, List<String> original, boolean english) {
-        if (!source.equals(WECHAT) && !source.equals(ALIPAY)) return null;
+        Rules.Source config = Rules.current.sources.get(source);
+        if (config == null) return null;
         List<String> lines = new ArrayList<>();
         for (String text : original) {
-            if (source.equals(ALIPAY)) {
+            if (!config.normalize().isEmpty()) {
                 text = text.replaceAll("[\\u00a0\\u202f\\u3000]", " ")
                         .replaceAll("[\\u200b\\u200e\\u200f\\ufeff]", "");
-                text = ALIPAY_LABEL.matcher(text).replaceAll("\n$1：");
+                text = config.normalize().get("labels").matcher(text).replaceAll("\n$1：");
                 text = text.replace("账单详情：", "账单详情\n");
-                text = ALIPAY_SUCCESS.matcher(text).replaceAll("\n交易成功\n");
+                text = config.normalize().get("success").matcher(text).replaceAll("\n$0\n");
                 text = text.replaceAll("(?m)^([^：:\\r\\n]*[\\p{IsHan}]) +([+＋−-]?[¥￥]? *[0-9,]+[.][0-9]{2}) *$", "$1\n$2");
             }
             for (String line : text.split("\\R")) {
                 if (line.isBlank()) continue;
                 String value = line.strip();
-                if (source.equals(ALIPAY)) {
+                if (!config.normalize().isEmpty()) {
                     value = value.replaceFirst("[：:]$", "").strip();
-                    var directional = ALIPAY_DIRECTION_AMOUNT.matcher(value);
+                    var directional = config.normalize().get("directionAmount").matcher(value);
                     if (directional.matches()) {
                         value = (directional.group(1).equals("收入") ? "+" : "-") + directional.group(2);
                     }
                     if (!value.isBlank()) lines.add(english ? alipayLabel(value) : value);
-                } else lines.add(english ? wechatLabel(value) : value);
+                } else lines.add(english && source.equals(WECHAT) ? wechatLabel(value) : value);
             }
         }
-        for (String line : lines) {
-            if (line.matches(".*(?:支付失败|支付中|待支付|等待付款|交易关闭|已取消|转账成功|提现成功|支付密码|付款码).*")
-                    || line.matches("(?i).*(?:USD|HKD|JPY|EUR|美元|港币|日元|欧元).*")) return null;
+        lines.replaceAll(line -> config.aliases().getOrDefault(line, line));
+        if (lines.stream().anyMatch(line -> config.reject().matcher(line).find())) return null;
+        boolean blocked = lines.stream().anyMatch(line -> config.transferOnly().matcher(line).find());
+        for (Rules.Rule rule : config.rules()) {
+            if (blocked && !rule.direction.equals("transfer")) continue;
+            if (rule.payment) return paymentPage(source, lines, rule);
+            if (rule.all.stream().anyMatch(pattern -> lines.stream().noneMatch(line -> pattern.matcher(line).matches()))) continue;
+            if (rule.quick && (!field(lines,"交易单号","订单号","交易号","微信支付单号",
+                    "支付时间","交易时间","付款时间","收款时间").isEmpty())) continue;
+            if (rule.patterns.containsKey("status") && !rule.matches("status",field(lines,rule.statusField.split("\\|")))) continue;
+            if (rule.patterns.containsKey("title") && !rule.matches("title",extract("$title",lines))) continue;
+            return matched(source, lines, rule);
         }
+        return null;
+    }
 
-        String status = field(lines, "当前状态", "交易状态", "订单状态");
-        String order = identifier(field(lines, source.equals(WECHAT),
-                "交易单号", "订单号", "交易号", "支付宝交易号", "微信支付单号"));
-        String time = field(lines, "支付时间", "交易时间", "付款时间", "收款时间");
-        String payment = field(lines, "支付方式", "付款方式", "扣款账户", "收款方式", "到账账户");
-        if (source.equals(ALIPAY)) {
-            payment = payment.replaceFirst("\\s*查看扣款顺序\\s*[>›＞]?\\s*$", "").strip();
-        }
+    private static Bill matched(String source, List<String> lines, Rules.Rule rule) {
+        String amount = rule.get("amount",lines);
+        if (!amount.startsWith(rule.sign)) return null;
+        int direction = rule.direction.equals("income") ? 1 : -1;
+        if (direction > 0 && amount.startsWith("-") || rule.direction.equals("expense") && amount.startsWith("+")) return null;
+        long cents = amountCents(amount.replaceFirst("^[+＋-]", ""));
+        if (cents <= 0) return null;
+        String merchant = rule.get("merchant",lines);
+        String order = identifier(rule.get("order",lines));
+        String time = rule.get("time",lines);
+        String payment = rule.get("payment",lines);
+        if (payment.isBlank()) payment = rule.get("fallbackPayment",lines);
+        String to = rule.direction.equals("transfer") ? rule.get("to",lines) : "";
+        if (rule.direction.equals("transfer") && (to.isEmpty() || payment.isEmpty())) return null;
+        if (rule.requirePayment && payment.isEmpty()) return null;
+        if (rule.requireOrderTime && (order.isEmpty() || time.isEmpty())) return null;
+        if (rule.requireIdentity && order.isEmpty() && (merchant.isEmpty() || !SCREEN_TIME.matcher(time).matches())) return null;
+        if (merchant.isBlank()) return null;
+        long fee = to.isEmpty() ? 0 : amountCents(rule.get("fee",lines));
+        return new Bill(source, order, cents, direction, shorten(merchant,80), shorten(payment,80),
+                cardTail(payment), shorten(time,40), rule.result, rule.category, shorten(to,80),
+                fee > 0 && fee < cents ? fee : 0);
+    }
+
+    static String extract(String spec, List<String> lines) {
+        return switch (spec) {
+            case "$header" -> headerAmount(lines,false);
+            case "$unsigned" -> headerAmount(lines,true);
+            case "$positive" -> {
+                String amount = headerAmount(lines,false);
+                yield amount.isEmpty() ? headerAmount(lines,true) : amount;
+            }
+            case "$title" -> headerMerchant(lines,headerAmount(lines,false));
+            case "$packet" -> redPacketAmount(lines);
+            case "$receipt" -> receivedTransferAmount(lines);
+            case "$lastTime" -> receivedTransferTime(lines);
+            case "$recharge" -> rechargeAmount(lines);
+            case "$withdrawalAccount" -> {
+                String note = field(lines,"转出说明");
+                int dash = note.indexOf('-');
+                String from = dash > 0 ? note.substring(0,dash).strip() : "";
+                yield from.isEmpty() || from.contains("转出") ? "余额" : from;
+            }
+            case "$repayment" -> {
+                String to = field(lines,"还款到");
+                yield to.isEmpty() ? "" : to.startsWith("花呗") ? "花呗还款" : to.startsWith("借呗") ? "借呗还款" : "还款";
+            }
+            default -> throw new IllegalArgumentException(spec);
+        };
+    }
+
+    private static Bill paymentPage(String source, List<String> lines, Rules.Rule rule) {
+        if (lines.contains("查看原订单") || !field(lines,"退款状态","退款单号").isEmpty()) return null;
+        String status = rule.get("status",lines);
+        String order = identifier(rule.get("order",lines));
+        String time = rule.get("time",lines);
+        String payment = rule.get("payment",lines);
+        if (source.equals(ALIPAY)) payment = payment.replaceFirst("\\s*查看扣款顺序\\s*[>›＞]?\\s*$", "").strip();
         boolean alipayDetail = source.equals(ALIPAY) && lines.contains("账单详情") && !time.isEmpty()
-                && (status.equals("交易成功") || (status.isEmpty() && lines.contains("交易成功")));
-        String refundStatus = field(lines, "退款状态");
-        String refundId = identifier(field(lines, "退款单号"));
-        if (!refundId.isEmpty() || lines.contains("查看原订单") || (!refundStatus.isEmpty() && order.isEmpty())) {
-            String amount = headerAmount(lines, false);
-            if (!source.equals(WECHAT) || !refundStatus.matches("已退款|退款成功") || refundId.isEmpty()
-                    || order.isEmpty() || !amount.startsWith("+")) return null;
-            return new Bill(source, refundId, amountCents(amount.substring(1)), 1,
-                    headerMerchant(lines, amount), field(lines, "退款方式"), "",
-                    field(lines, "退款时间"), false, order);
-        }
-
+                && (rule.matches("detailStatus",status) || (status.isEmpty() &&
+                lines.stream().anyMatch(line -> rule.matches("detailStatus",line))));
         String header = headerAmount(lines, alipayDetail);
         if (alipayDetail && header.isEmpty()) header = alipayAmount(lines);
-        String receiptTime = field(lines, "收款时间");
-        String title = headerMerchant(lines, header);
-        String receipt = "";
-        if (source.equals(WECHAT) && status.equals("已存入零钱") && !receiptTime.isEmpty() && header.startsWith("+")) {
-            if (title.startsWith("微信红包")) receipt = "微信红包";
-            else if (title.startsWith("群收款")) {
-                receipt = "微信群收款";
-                order = identifier(field(lines, true, "交易单号"));
-            } else if (title.startsWith("转账") && title.matches("转账\\s*[-－—]?\\s*来自.+")) {
-                receipt = "微信转账收款";
-                order = identifier(field(lines, true, "转账单号", "交易单号"));
-            }
-            if (order.isEmpty()) receipt = "";
-        }
-        if (receipt.isEmpty() && lines.stream().anyMatch(line -> line.startsWith("微信红包") || line.equals("红包详情"))) return null;
+        if (lines.stream().anyMatch(line -> line.startsWith("微信红包") || line.equals("红包详情"))) return null;
         boolean wechatPurchase = source.equals(WECHAT) && !order.isEmpty() && !time.isEmpty()
                 && !payment.isEmpty() && header.startsWith("-")
-                && (status.isEmpty() || status.matches("已退款|部分退款|已部分退款|全额退款|已全额退款|退款成功"));
+                && (status.isEmpty() || rule.matches("detailStatus",status));
         if (!wechatPurchase && (lines.contains("已退款") || lines.contains("退款成功"))) return null;
-        boolean paymentResult = lines.contains("支付成功") || lines.contains("付款成功")
-                || (source.equals(WECHAT) && lines.contains("微信支付成功"));
+        boolean paymentResult = lines.stream().anyMatch(line -> rule.matches("paymentResult",line));
+        boolean incomeResult = lines.stream().anyMatch(line -> rule.matches("incomeResult",line));
         boolean successPage = status.isEmpty() && time.isEmpty() && !lines.contains("账单详情")
-                && (paymentResult || lines.contains("收款成功") || lines.contains("已收款"));
+                && (paymentResult || incomeResult);
         if (source.equals(WECHAT) && successPage && paymentResult) {
             header = headerAmount(lines, true);
             if (payment.equals("微信支付") || payment.equals("微信")) payment = "";
         }
-        if (!(SUCCESS.matcher(status).matches() || successPage || alipayDetail || !receipt.isEmpty() || wechatPurchase)) return null;
+        if (!(rule.matches("success",status) || successPage || alipayDetail || wechatPurchase)) return null;
 
-        String directionValue = field(lines, "收支类型", "收/支", "收支");
-        boolean income = !receipt.isEmpty() || directionValue.matches("收入|收款")
-                || status.matches("收款成功|已收款|已到账") || lines.contains("收款成功") || lines.contains("已收款");
-        boolean expense = directionValue.matches("支出|付款") || status.matches("支付成功|付款成功|已支付")
+        String directionValue = rule.get("direction",lines);
+        boolean income = rule.matches("incomeDirection",directionValue)
+                || rule.matches("incomeStatus",status) || incomeResult;
+        boolean expense = rule.matches("expenseDirection",directionValue) || rule.matches("expenseStatus",status)
                 || (successPage && paymentResult);
-        String paid = field(lines, "实付金额", "实际支付", "实付款", "支付金额", "付款金额");
-        String received = field(lines, "实收金额", "收款金额");
+        String paid = rule.get("paid",lines);
+        String received = rule.get("received",lines);
         if (!paid.isEmpty()) expense = true;
         if (!received.isEmpty()) income = true;
         String amount = expense ? paid : received;
         if (income && expense) return null;
-        if (amount.isEmpty()) amount = field(lines, "交易金额", "金额");
+        if (amount.isEmpty()) amount = rule.get("amount",lines);
         if (amount.isEmpty()) amount = header;
+        // 支付宝把原订单金额与优惠分行显示，没有实付金额时用「订单金额 − 优惠」算出实付。
+        if (rule.patterns.containsKey("discount") && paid.isEmpty() && received.isEmpty() && !amount.isEmpty()) {
+            amount = alipayNetAmount(lines, amount, rule);
+        }
         if (alipayDetail && !amount.startsWith("+")) {
             if (income) return null;
             expense = true;
@@ -237,23 +242,89 @@ record Bill(String source, String order, long cents, int direction, String merch
         long cents = amountCents(amount.replaceFirst("^[+-]", ""));
         if (direction == 0 || cents <= 0 || (income && amount.startsWith("-"))
                 || (expense && amount.startsWith("+"))) return null;
-        String merchant = field(lines, "商家名称", "商户名称", "商家", "收款方", "付款方");
+        String merchant = rule.get("merchant",lines);
         if (merchant.isEmpty()) merchant = headerMerchant(lines, header);
-        if (merchant.isEmpty() && source.equals(WECHAT)) merchant = trailingMerchant(lines, header);
-        if (merchant.isEmpty()) merchant = field(lines, "商户全称", "收款方全称", "商品说明", "商品", "交易对方", "对方账户");
-        if (!receipt.isEmpty()) {
-            merchant = receipt;
-            payment = "零钱";
-            time = receiptTime;
-        }
-        Matcher tail = TAIL.matcher(payment);
-        String lastFour = CARD.matcher(payment).find() && tail.find() ? tail.group(1) : "";
+        // 付款结果页把金额放在最上方、收款方紧随其后，两个平台都可能没有商家标签。
+        if (merchant.isEmpty()) merchant = trailingMerchant(lines, header);
+        if (merchant.isEmpty()) merchant = rule.get("fallbackMerchant",lines);
         return new Bill(source, order, cents, direction, shorten(merchant, 80),
-                shorten(payment.replaceAll("\\d{5,}", "••••"), 80), lastFour, shorten(time, 40), successPage);
+                shorten(payment.replaceAll("\\d{5,}", "••••"), 80), cardTail(payment), shorten(time, 40), successPage);
+    }
+
+    /**
+     * 微信领红包成功页：标题是「某某的红包」，金额下方只有一个「元」，按钮说明已存入零钱。
+     * 这一页不提供交易单号与收款时间，与带单号的红包详情页区分开。
+     */
+    private static final Pattern RED_PACKET_AMOUNT = Pattern.compile(
+            "^(?:CNY\\s*)?[¥￥]?\\s*(\\d{1,9}(?:,\\d{3})*(?:\\.[0-9]{1,2})?)\\s*元$");
+
+    /** 金额与「元」在节点树里通常是相邻的两个文字节点，部分版本会合并成「34.00元」。 */
+    private static String redPacketAmount(List<String> lines) {
+        for (int i = 0; i + 1 < lines.size(); i++) {
+            String value = lines.get(i).strip();
+            if (lines.get(i + 1).strip().equals("元") && AMOUNT.matcher(value).matches()) return value;
+        }
+        for (String line : lines) {
+            String value = line.strip();
+            if (RED_PACKET_AMOUNT.matcher(value).matches()) return value;
+        }
+        return "";
+    }
+
+    /**
+     * 微信收款到账页：说明行是「你已收款，资金已存入零钱¥49.00」，
+     * 页面只有零钱余额、转账时间和收款时间，没有交易单号。
+     */
+    private static final Pattern RECEIPT_AMOUNT = Pattern.compile(
+            "^\\s*[¥￥]?\\s*(\\d{1,9}(?:,\\d{3})*(?:\\.[0-9]{1,2})?)");
+    private static final Pattern SCREEN_TIME = Pattern.compile(
+            "\\d{4}年\\d{1,2}月\\d{1,2}日 \\d{1,2}:\\d{2}:\\d{2}");
+
+    private static String receivedTransferAmount(List<String> lines) {
+        for (String line : lines) {
+            String value = line.strip();
+            int at = value.indexOf("已存入零钱");
+            if (at < 0) continue;
+            Matcher matcher = RECEIPT_AMOUNT.matcher(value.substring(at + "已存入零钱".length()));
+            if (matcher.find()) return matcher.group(1);
+        }
+        return "";
+    }
+
+    /** 收款到账页按「转账时间、收款时间」排列，取最后一个时间作为入账时间。 */
+    private static String receivedTransferTime(List<String> lines) {
+        String found = "";
+        for (String line : lines) {
+            String value = line.strip();
+            if (SCREEN_TIME.matcher(value).matches()) found = value;
+        }
+        return found;
+    }
+
+    private static final String RECHARGE_TITLE = "零钱充值-来自";
+
+    /** 充值金额紧跟在标题下面，状态之后的时间与单号不再当成金额，页面还带零钱余额时也不会取错。 */
+    private static String rechargeAmount(List<String> lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            if (!lines.get(i).startsWith(RECHARGE_TITLE)) continue;
+            for (int j = i + 1; j < lines.size(); j++) {
+                String line = lines.get(j).strip();
+                if (line.equals("当前状态") || line.equals("充值状态")) break;
+                if (amountCents(line) > 0) return line;
+            }
+            break;
+        }
+        return headerAmount(lines, true);
+    }
+
+    /** 付款方式确实是银行卡时才取尾号，避免把普通商户名里的括号数字当成卡号。 */
+    private static String cardTail(String payment) {
+        Matcher tail = TAIL.matcher(payment);
+        return CARD.matcher(payment).find() && tail.find() ? tail.group(1) : "";
     }
 
     private static boolean alipayScreenAmount(String line) {
-        return line.matches("[+-]?[¥￥]?\\s*(?:[0-9,]+[.][0-9]{2}\\s*元?|[0-9,]+\\s*元)");
+        return line.matches("[+-]?[¥￥]?\\s*(?:[0-9,]+[.][0-9]{1,2}\\s*元?|[0-9,]+\\s*元)");
     }
 
     private static String alipayAmount(List<String> lines) {
@@ -263,13 +334,53 @@ record Bill(String source, String order, long cents, int direction, String merch
         return amounts.size() == 1 ? amounts.get(0) : "";
     }
 
+
+    /**
+     * 支付宝没有实付金额时，用原订单金额减掉各行优惠算出实付。
+     * 页面顶部已经给了实付、和订单金额对不上时照页面金额记，不猜。
+     */
+    private static String alipayNetAmount(List<String> lines, String amount, Rules.Rule rule) {
+        long discount = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i).strip();
+            Matcher row = rule.patterns.get("discount").matcher(line);
+            if (!row.matches() || rule.patterns.get("discountNote").matcher(line).find()) continue;
+            String rest = row.group(1).strip();
+            long value = alipayMoney(rest);
+            if (value == 0) {
+                // 「优惠后金额」这类行不是优惠本身，只有标签单独成行时才看下一行。
+                if (!rest.isEmpty() || i + 1 >= lines.size()) continue;
+                value = alipayMoney(lines.get(i + 1));
+            }
+            discount += value;
+        }
+        if (discount == 0) return amount;
+        long shown = alipayMoney(amount);
+        long original = 0;
+        for (String label : rule.fields.get("gross").split("\\|")) {
+            original = alipayMoney(field(lines, label));
+            if (original > 0) break;
+        }
+        if (original > 0 && shown != original && shown != original - discount) return amount;
+        long gross = original > 0 ? original : shown;
+        if (gross <= discount) return amount;
+        String sign = amount.startsWith("+") ? "+" : amount.startsWith("-") ? "-" : "";
+        return sign + BigDecimal.valueOf(gross - discount, 2).toPlainString();
+    }
+
+    /** 优惠金额可能带正负号、货币符号或「元」，统一取绝对值。 */
+    private static long alipayMoney(String value) {
+        return amountCents(value.strip().replaceFirst("^[+＋−-]", "").replaceFirst("^[¥￥]\\s*", ""));
+    }
+
     private static String identifier(String text) {
         return text.matches("[A-Za-z0-9_-]{10,64}") ? text : "";
     }
 
     private static String headerAmount(List<String> lines, boolean unsigned) {
         var amounts = lines.stream().takeWhile(line -> !(unsigned && line.equals("交易成功")) && !line.matches(
-                        "^(?:当前状态|交易状态|订单状态|退款状态|支付时间|交易时间|退款时间|收款时间|实付金额|支付方式|付款方式)(?:[:： ].*)?$"))
+                        "^(?:当前状态|交易状态|订单状态|退款状态|支付时间|交易时间|退款时间|收款时间|实付金额|实付|"
+                                + "订单金额|原订单金额|商品金额|优惠|已优惠|立减|优惠抵扣|红包抵扣|支付方式|付款方式)(?:[:： ].*)?$"))
                 .map(line -> line.replace('−', '-').replace('＋', '+'))
                 .filter(line -> (line.matches("^[+¥￥-].*") || (unsigned && alipayScreenAmount(line)))
                         && amountCents(line.replaceFirst("^[+-]", "")) > 0).distinct().toList();
@@ -319,7 +430,7 @@ record Bill(String source, String order, long cents, int direction, String merch
         return field(lines, false, labels);
     }
 
-    private static String field(List<String> lines, boolean joinOrderLines, String... labels) {
+    static String field(List<String> lines, boolean joinOrderLines, String... labels) {
         for (String label : labels) {
             String found = "";
             for (int i = 0; i < lines.size(); i++) {
@@ -356,27 +467,44 @@ record Bill(String source, String order, long cents, int direction, String merch
         return text.length() <= limit ? text : text.substring(0, limit);
     }
 
-    boolean shouldPost(boolean includeHistory, Instant now, ZoneId zone) {
-        // 支付宝部分版本的账单详情不暴露交易单号，此时用「时间+金额+商家+付款方式」组成的
-        // 指纹去重；只要时间与付款方式都在，页面证据已经完整，可以直接入账。
-        boolean complete = !order.isEmpty()
-                || source.equals(ALIPAY) && !successPage && !tradeTime.isBlank() && !payment.isBlank();
-        if (!complete || (source.equals(WECHAT) && successPage && direction < 0 && payment.isBlank())) return false;
-        if (successPage || includeHistory) return true;
-        try {
-            var format = DateTimeFormatter.ofPattern("uuuu-M-d H:mm[:ss]", java.util.Locale.ROOT)
-                    .withResolverStyle(java.time.format.ResolverStyle.STRICT);
-            var time = LocalDateTime.parse(tradeTime.replace('/', '-').replace('年', '-').replace('月', '-').replace("日", ""), format).atZone(zone).toInstant();
-            return !time.isBefore(now.minusSeconds(300)) && !time.isAfter(now.plusSeconds(30));
-        } catch (DateTimeParseException unreadable) {
-            return false;
-        }
+    boolean shouldPost() {
+        return shouldPost(true);
+    }
+
+    boolean shouldPost(boolean requireFundingAccount) {
+        // 付款结果页不提供交易单号：支付宝会给出付款方式，微信只给出商家与金额（弹窗随即消失）。
+        // 页面证据已经足够时直接入账，之后拿到完整账单再补齐付款方式等信息。
+        boolean complete = !fixedCategory.isEmpty() || !order.isEmpty()
+                || source.equals(ALIPAY) && !payment.isBlank()
+                || successPage && !merchant.isBlank();
+        if (!complete) return false;
+        // 账户管理开启时，付款方式未知的付款结果页先留待确认，免得账户余额凭空少一笔。
+        // 支付宝结果页顶部的金额还可能只是原订单金额，实付（扣掉优惠）与付款方式要等账单详情。
+        return !(requireFundingAccount && successPage && direction < 0 && payment.isBlank());
     }
 
     String fingerprint() {
-        if (refund()) return digest(source + "|refund|" + order);
-        return digest(source + "|" + order + (order.isEmpty()
-                ? "|" + direction + "|" + cents + "|" + merchant + "|" + payment + "|" + tradeTime : ""));
+        if (refund()) return digest(source + "|refund|" + (order.isEmpty()
+                ? "|" + cents + "|" + merchant + "|" + payment + "|" + tradeTime : order));
+        String detail = order.isEmpty() ? "|" + direction + "|" + cents + "|" + merchant + "|" + payment
+                + "|" + tradeTime + (transferTo.isEmpty() ? "" : "|" + transferTo) : "";
+        return digest(source + "|" + order + detail);
+    }
+
+    /** 提现手续费单独记一笔支出，指纹挂在主单之后，重复采集不会重复记账。 */
+    String feeFingerprint() {
+        return digest("fee|" + source + "|" + order + "|" + cents + "|" + payment + "|" + tradeTime);
+    }
+
+    /**
+     * 既没有交易单号也没有支付时间的账单（微信支付成功弹窗、支付宝付款结果页）用采集时段做区分：
+     * 同一次弹窗重复扫描仍判为重复，隔了时间再次发生的同样付款不会被永久当成重复。
+     */
+    String fingerprint(Instant capturedAt, ZoneId zone) {
+        if (!order.isEmpty() || !tradeTime.isBlank()) return fingerprint();
+        return digest(digest(source + "|" + direction + "|" + cents + "|" + merchant + "|" + payment + "|")
+                + "|" + LocalDateTime.ofInstant(capturedAt, zone)
+                .truncatedTo(java.time.temporal.ChronoUnit.HOURS));
     }
 
     private static String digest(String text) {
